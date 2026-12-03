@@ -2,7 +2,6 @@
 import { configureStore, combineReducers } from '@reduxjs/toolkit';
 import { persistStore, persistReducer } from "redux-persist";
 import authReducer from './slices/authSlice'
-import passwordResetReducer from './slices/passwrodResetSlice';
 import carsReducer from './slices/carsSlice';
 import reportsReducer from './slices/reportsSlice';
 import customersReducer from './slices/customersSlice';
@@ -19,7 +18,6 @@ const rootPersistConfig = {
 
 const rootReducer = combineReducers({
   auth: authReducer,
-  passwordReset: passwordResetReducer,
   cars: carsReducer,
   customers: customersReducer,
   bookings: bookingsReducer,

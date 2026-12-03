@@ -1,291 +1,561 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { gsap } from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
-import MetricsGrid from "../components/homepage/MetricsGrid";
-import ChartsSection from "../components/homepage/ChartsSection";
-import RecentBookings from "../components/homepage/Bookings";
-import CarAnalytics from "../components/homepage/Analytics";
-import { LuUser, LuReceiptCent, LuCar, LuCalendar, LuTrendingUp } from "react-icons/lu";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useSelector } from "react-redux";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  ArrowRight,
+  Banknote,
+  CalendarCheck,
+  CalendarClock,
+  CarFront,
+  Gauge,
+  KeyRound,
+  Phone,
+  PlusCircle,
+  RefreshCw,
+  ShieldAlert,
+  TimerOff,
+  Wallet,
+} from "lucide-react";
+import PageHeader from "../components/ui/PageHeader";
+import StatCard from "../components/ui/StatCard";
+import Panel from "../components/ui/Panel";
+import EmptyState from "../components/ui/EmptyState";
+import { StatusBadge } from "../components/ui/Badge";
+import { Skeleton } from "../components/ui/Controls";
 import apiService from "../utils/APIPaths";
 import type { DashboardData } from "../lib/store/types/dashboard";
+import type { RootState } from "../lib/store/store";
+import { useLiveOverview, refreshLive, useNow, useOnDataSynced, type LiveBookingRow } from "../lib/live";
+import { useChartColors } from "../lib/charts";
+import {
+  formatDate,
+  formatMoney,
+  formatMoneyCompact,
+  formatNumber,
+  percentChange,
+  timeAgo,
+  titleCase,
+} from "../lib/format";
 
-gsap.registerPlugin(ScrollTrigger);
+type Trends = Pick<DashboardData, "trends" | "dailyBookings" | "topCars" | "carDistribution">;
 
-// Helper function to calculate growth percentage
-const calculateGrowth = (current: number, previous: number) => {
-  if (previous === 0) return 0;
-  return ((current - previous) / previous) * 100;
-};
+const FLEET_SEGMENTS: { key: string; label: string; color: string }[] = [
+  { key: "available", label: "Available", color: "#12b76a" },
+  { key: "rented", label: "On rent", color: "#2563eb" },
+  { key: "extended_booking", label: "Extended", color: "#7a5af8" },
+  { key: "reserved", label: "Reserved", color: "#0ba5ec" },
+  { key: "maintenance", label: "Maintenance", color: "#f79009" },
+  { key: "retired", label: "Retired", color: "#98a2b3" },
+];
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+
+function LiveIndicator({ fetchedAt, fromCache, loading }: { fetchedAt: number | null; fromCache: boolean; loading: boolean }) {
+  useNow(5_000);
+  if (!fetchedAt) return <span>Loading live figures…</span>;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="relative flex size-2">
+        {!fromCache && <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />}
+        <span className={`relative inline-flex size-2 rounded-full ${fromCache ? "bg-warning" : "bg-success"}`} />
+      </span>
+      {fromCache ? `Offline copy from ${timeAgo(fetchedAt)}` : `Live · updated ${timeAgo(fetchedAt)}`}
+      {loading && <RefreshCw className="size-3 animate-spin" aria-label="Refreshing" />}
+    </span>
+  );
+}
+
+function TodayTile({
+  label,
+  value,
+  icon: Icon,
+  tone,
+  href,
+}: {
+  label: string;
+  value: number | undefined;
+  icon: typeof CalendarCheck;
+  tone: "primary" | "warning" | "danger" | "success";
+  href: string;
+}) {
+  const tones = {
+    primary: "bg-primary-soft text-primary-text",
+    warning: "bg-warning-soft text-warning-text",
+    danger: "bg-danger-soft text-danger-text",
+    success: "bg-success-soft text-success-text",
+  };
+  const highlight = tone === "danger" && (value ?? 0) > 0;
+  return (
+    <Link
+      href={href}
+      className={`flex items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-surface-muted ${
+        highlight ? "border-danger/40 bg-danger-soft/40" : "border-border"
+      }`}
+    >
+      <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${tones[tone]}`}>
+        <Icon className="size-[18px]" aria-hidden />
+      </span>
+      <span className="min-w-0">
+        <span className="tabular block text-xl font-semibold text-foreground">{value ?? "–"}</span>
+        <span className="block truncate text-xs text-muted">{label}</span>
+      </span>
+    </Link>
+  );
+}
+
+function AttentionRow({ row, kind }: { row: LiveBookingRow; kind: "overdue" | "return" | "pickup" }) {
+  const meta =
+    kind === "overdue"
+      ? { text: `${row.days_overdue}d overdue`, cls: "text-danger-text" }
+      : kind === "return"
+        ? { text: "Due back today", cls: "text-warning-text" }
+        : { text: "Pickup today", cls: "text-primary-text" };
+  return (
+    <li className="flex items-center gap-3 px-4 py-3 sm:px-5">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-foreground">
+          {row.car} <span className="font-normal text-muted">· {row.license_plate}</span>
+        </p>
+        <p className="truncate text-xs text-muted">
+          {row.customer} · {formatDate(row.start_date, { day: "numeric", month: "short" })} – {formatDate(row.end_date, { day: "numeric", month: "short" })}
+        </p>
+      </div>
+      <span className={`shrink-0 text-xs font-medium ${meta.cls}`}>{meta.text}</span>
+      {row.customer_phone && (
+        <a href={`tel:${row.customer_phone}`} className="btn-icon size-8" aria-label={`Call ${row.customer}`} title={`Call ${row.customer_phone}`}>
+          <Phone className="size-4" />
+        </a>
+      )}
+    </li>
+  );
+}
 
 export default function DashboardPage() {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [growthRates, setGrowthRates] = useState({
-    customers: 0,
-    revenue: 0,
-    cars: 0,
-    bookings: 0,
-  });
+  const { first_name } = useSelector((s: RootState) => s.auth);
+  const live = useLiveOverview();
+  const colors = useChartColors();
+  const [trends, setTrends] = useState<Trends | null>(null);
+  const [trendsError, setTrendsError] = useState(false);
 
-  useEffect(() => {
-    const loadDashboardData = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        
-        const data = await apiService.fetchDashboardData();
-        setDashboardData(data);
-
-        if (data.trends && data.trends.length >= 2) {
-          const lastMonth = data.trends[data.trends.length - 1];
-          const prevMonth = data.trends[data.trends.length - 2];
-          
-          setGrowthRates({
-            customers: 12.5, // Would need customer trends data
-            revenue: calculateGrowth(lastMonth.revenue, prevMonth.revenue),
-            cars: 5.2, // Would need car availability trends
-            bookings: calculateGrowth(lastMonth.bookings, prevMonth.bookings),
-          });
-        }
-      } catch (err: any) {
-        setError(err.response?.data?.message || "Failed to load dashboard data");
-        
-        // Fallback to mock data if API fails
-        // setDashboardData(getMockDashboardData());
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadDashboardData();
+  const loadTrends = useCallback(async () => {
+    try {
+      setTrends(await apiService.fetchDashboardTrends());
+      setTrendsError(false);
+    } catch {
+      setTrendsError(true);
+    }
   }, []);
 
   useEffect(() => {
-    if (!loading && dashboardData) {
-      // Initialize GSAP animations
-      gsap.from(".metric-card", {
-        duration: 0.8,
-        y: 50,
-        opacity: 0,
-        stagger: 0.1,
-        ease: "power3.out",
-      });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- async fetch on mount; state is set after the request resolves
+    void loadTrends();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadTrends();
+    }, 5 * 60_000);
+    return () => window.clearInterval(id);
+  }, [loadTrends]);
+  useOnDataSynced(loadTrends);
 
-      // Parallax effect for background elements
-      gsap.to(".parallax-bg", {
-        y: () => -ScrollTrigger.maxScroll(window) * 0.05,
-        ease: "none",
-        scrollTrigger: {
-          trigger: containerRef.current,
-          start: "top top",
-          end: "bottom bottom",
-          scrub: true,
-        },
-      });
+  const d = live.data;
+  const loading = !d && live.loading;
+  const revenueDelta = d ? percentChange(d.revenue.month_to_date, d.revenue.previous_period) : null;
+  const bookingsDelta = d ? percentChange(d.bookings.month_to_date, d.bookings.previous_period) : null;
 
-      return () => {
-        ScrollTrigger.getAll().forEach((trigger) => trigger.kill());
-      };
-    }
-  }, [loading, dashboardData]);
-
-  // Transform data for metrics grid
-  const metrics = dashboardData ? [
-    {
-      title: "Active Customers",
-      value: dashboardData.metrics.active_customers.toLocaleString(),
-      change: `${growthRates.customers >= 0 ? '+' : ''}${growthRates.customers.toFixed(1)}%`,
-      icon: LuUser,
-      color: "from-blue-500 to-cyan-500",
-      trendIcon: LuTrendingUp,
-      trendColor: growthRates.customers >= 0 ? "text-green-500" : "text-red-500",
-    },
-    {
-      title: "Revenue (30 days)",
-      value: `¢${dashboardData.metrics.revenue.toLocaleString()}`,
-      change: `${growthRates.revenue >= 0 ? '+' : ''}${growthRates.revenue.toFixed(1)}%`,
-      icon: LuReceiptCent,
-      color: "from-green-500 to-emerald-500",
-      trendIcon: LuTrendingUp,
-      trendColor: growthRates.revenue >= 0 ? "text-green-500" : "text-red-500",
-    },
-    {
-      title: "Available Cars",
-      value: dashboardData.metrics.available_cars.toLocaleString(),
-      change: `${growthRates.cars >= 0 ? '+' : ''}${growthRates.cars.toFixed(1)}%`,
-      icon: LuCar,
-      color: "from-purple-500 to-pink-500",
-      trendIcon: LuTrendingUp,
-      trendColor: growthRates.cars >= 0 ? "text-green-500" : "text-red-500",
-    },
-    {
-      title: "Recent Bookings",
-      value: dashboardData.metrics.recent_bookings.toLocaleString(),
-      change: `${growthRates.bookings >= 0 ? '+' : ''}${growthRates.bookings.toFixed(1)}%`,
-      icon: LuCalendar,
-      color: "from-orange-500 to-red-500",
-      trendIcon: LuTrendingUp,
-      trendColor: growthRates.bookings >= 0 ? "text-green-500" : "text-red-500",
-    },
-  ] : [];
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-blue-500 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading dashboard data...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error && !dashboardData) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-6 max-w-md">
-          <div className="text-red-500 text-lg font-semibold mb-2">Error</div>
-          <div className="text-red-600 dark:text-red-400">{error}</div>
-          <button 
-            onClick={() => window.location.reload()}
-            className="mt-4 px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors"
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const fleetSegments = d
+    ? FLEET_SEGMENTS.map((s) => ({ ...s, value: d.fleet.by_status[s.key] ?? 0 })).filter((s) => s.value > 0)
+    : [];
+  const fleetTotal = fleetSegments.reduce((sum, s) => sum + s.value, 0);
+  const attention = d
+    ? [
+        ...d.alerts.overdue.map((r) => ({ r, k: "overdue" as const })),
+        ...d.alerts.returns_today.map((r) => ({ r, k: "return" as const })),
+        ...d.alerts.pickups_today.map((r) => ({ r, k: "pickup" as const })),
+      ]
+    : [];
+  const topRevenue = Math.max(1, ...(trends?.topCars ?? []).map((c) => c.revenue));
+  const tooltipStyle = colors.tooltip;
 
   return (
-    <div ref={containerRef} >
-     
-      <div className="relative z-10">
-        <header className="p-6 border-b border-gray-200 dark:border-gray-700">
-          <h1 className="text-2xl font-bold text-gray-800 dark:text-white">Dashboard Overview</h1>
-          <p className="text-gray-600 dark:text-gray-400 mt-1">
-            Real-time insights into your car rental business
-          </p>
-        </header>
+    <div className="space-y-6">
+      <PageHeader
+        title={`${greeting()}${first_name ? `, ${first_name}` : ""}`}
+        description={`Here's how YOS Car Rentals is doing today, ${formatDate(new Date(), { weekday: "long", day: "numeric", month: "long" })}.`}
+        meta={<LiveIndicator fetchedAt={live.fetchedAt} fromCache={live.fromCache} loading={live.loading} />}
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void refreshLive();
+                void loadTrends();
+              }}
+              disabled={live.loading}
+            >
+              <RefreshCw className={`size-4 ${live.loading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <Link href="/dashboard/reports" className="btn btn-primary">
+              Financial reports
+              <ArrowRight className="size-4" />
+            </Link>
+          </>
+        }
+      />
 
-        <main className="p-6 space-y-6">
-          {/* Key Metrics */}
-          <MetricsGrid metrics={metrics} />
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left Column - Charts */}
-            <div className="lg:col-span-2 space-y-6">
-              {dashboardData && (
-                <ChartsSection 
-                  revenueData={dashboardData.trends}
-                  dailyData={dashboardData.dailyBookings}
-                  carDistribution={dashboardData.carDistribution}
-                  topCars={dashboardData.topCars}
-                />
-              )}
-            </div>
-
-            {/* Right Column - Analytics and Additional Info */}
-            <div className="space-y-6">
-              {/* Car Analytics - Using real top car data */}
-              {dashboardData?.topCars && dashboardData.topCars.length > 0 && (
-                <CarAnalytics topCar={dashboardData.topCars[0]} />
-              )}
-              
-              {/* Booking Status Summary */}
-              {dashboardData?.bookingStatus && (
-                <div className="bg-white dark:bg-gray-800 rounded-xl shadow p-6">
-                  <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-4">
-                    Booking Status
-                  </h3>
-                  <div className="space-y-3">
-                    {Object.entries(dashboardData.bookingStatus).map(([status, count]) => (
-                      <div key={status} className="flex items-center justify-between">
-                        <span className="text-gray-600 dark:text-gray-400 capitalize">
-                          {status}
-                        </span>
-                        <span className="font-semibold text-gray-800 dark:text-white">
-                          {String(count)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Recent Bookings Table */}
-          {dashboardData && (
-            <RecentBookings bookings={dashboardData.recentBookings} />
+      {live.error && !d && (
+        <div className="card flex flex-col gap-3 border-warning/40 bg-warning-soft p-4 text-sm text-warning-text sm:flex-row sm:items-center sm:justify-between">
+          <p>{live.error}</p>
+          {live.unauthorized ? (
+            <Link href="/auth/login" className="btn btn-secondary btn-sm">
+              Sign in
+            </Link>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => refreshLive()}>
+              Try again
+            </button>
           )}
-        </main>
+        </div>
+      )}
+
+      {/* KPIs */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
+        <StatCard
+          label="Revenue this month"
+          value={d ? formatMoney(d.revenue.month_to_date) : "–"}
+          icon={Banknote}
+          tone="success"
+          delta={revenueDelta}
+          deltaLabel="vs same days last month"
+          hint={d ? `Today ${formatMoney(d.revenue.today)}` : undefined}
+          loading={loading}
+          href="/dashboard/reports"
+        />
+        <StatCard
+          label="Fleet utilisation"
+          value={d ? `${d.fleet.utilisation.toFixed(0)}%` : "–"}
+          icon={Gauge}
+          tone="primary"
+          hint={d ? `${d.fleet.on_rent} of ${d.fleet.total} cars on rent` : undefined}
+          loading={loading}
+          href="/dashboard/cars"
+        />
+        <StatCard
+          label="Active rentals"
+          value={d ? formatNumber(d.bookings.active_rentals) : "–"}
+          icon={KeyRound}
+          tone="info"
+          delta={bookingsDelta}
+          deltaLabel="bookings vs last month"
+          hint={d ? `${d.people.drivers_on_duty} driver${d.people.drivers_on_duty === 1 ? "" : "s"} on duty` : undefined}
+          loading={loading}
+          href="/dashboard/bookings"
+        />
+        <StatCard
+          label="Outstanding balances"
+          value={d ? formatMoney(d.revenue.outstanding) : "–"}
+          icon={Wallet}
+          tone="warning"
+          hint={d ? `${d.revenue.outstanding_count} booking${d.revenue.outstanding_count === 1 ? "" : "s"} not fully paid` : undefined}
+          loading={loading}
+          href="/dashboard/bookings"
+        />
+      </div>
+
+      {/* Today */}
+      <Panel title="Today's operations" description="What the transport manager is handling right now">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <TodayTile label="Pickups today" value={d?.bookings.pickups_today} icon={CalendarCheck} tone="primary" href="/dashboard/bookings" />
+          <TodayTile label="Returns due today" value={d?.bookings.returns_today} icon={CalendarClock} tone="warning" href="/dashboard/bookings" />
+          <TodayTile label="Overdue returns" value={d?.bookings.overdue} icon={TimerOff} tone="danger" href="/dashboard/bookings" />
+          <TodayTile label="New bookings today" value={d?.bookings.created_today} icon={PlusCircle} tone="success" href="/dashboard/bookings" />
+        </div>
+      </Panel>
+
+      {/* Revenue trend + fleet status */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+        <Panel
+          className="xl:col-span-2"
+          title="Revenue trend"
+          description="Paid bookings over the last 12 months"
+          actions={
+            trends?.trends?.length ? (
+              <span className="text-xs text-muted">
+                {formatMoney(trends.trends.reduce((s, t) => s + t.revenue, 0))} total
+              </span>
+            ) : null
+          }
+        >
+          {!trends && !trendsError ? (
+            <Skeleton className="h-72 w-full" />
+          ) : trendsError && !trends ? (
+            <EmptyState compact title="Trend data unavailable" description="It will load when the connection returns." />
+          ) : (
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 200 }}>
+                <AreaChart data={trends!.trends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={colors.primary} stopOpacity={0.28} />
+                      <stop offset="100%" stopColor={colors.primary} stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke={colors.grid} />
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} tick={{ fill: colors.tick, fontSize: 12 }} />
+                  <YAxis
+                    width={64}
+                    tickLine={false}
+                    axisLine={false}
+                    tick={{ fill: colors.tick, fontSize: 12 }}
+                    tickFormatter={(v) => formatMoneyCompact(v)}
+                  />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    labelFormatter={(label) => trends!.trends.find((t) => t.month === label)?.month_full ?? label}
+                    formatter={(value, name) =>
+                      name === "revenue" ? [formatMoney(value), "Revenue"] : [formatNumber(value), "Bookings"]
+                    }
+                  />
+                  <Area type="monotone" dataKey="revenue" stroke={colors.primary} strokeWidth={2} fill="url(#rev)" />
+                  <Area type="monotone" dataKey="bookings" stroke="transparent" fill="transparent" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Fleet status" description={d ? `${d.fleet.total} operational vehicles` : "Where every car is right now"}>
+          {loading ? (
+            <Skeleton className="h-72 w-full" />
+          ) : fleetTotal === 0 ? (
+            <EmptyState compact icon={CarFront} title="No vehicles yet" description="Cars registered by the transport manager appear here." />
+          ) : (
+            <div className="flex flex-col items-center gap-4 sm:flex-row xl:flex-col">
+              <div className="relative h-44 w-44 shrink-0">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 200 }}>
+                  <PieChart>
+                    <Pie data={fleetSegments} dataKey="value" nameKey="label" innerRadius={56} outerRadius={80} paddingAngle={2} stroke="none">
+                      {fleetSegments.map((s) => (
+                        <Cell key={s.key} fill={s.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip contentStyle={tooltipStyle} formatter={(v, n) => [`${v} car${Number(v) === 1 ? "" : "s"}`, n]} />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="tabular text-2xl font-semibold text-foreground">{d!.fleet.utilisation.toFixed(0)}%</span>
+                  <span className="text-xs text-muted">utilised</span>
+                </div>
+              </div>
+              <ul className="w-full space-y-2">
+                {fleetSegments.map((s) => (
+                  <li key={s.key} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="flex items-center gap-2 text-muted">
+                      <span className="size-2.5 rounded-full" style={{ backgroundColor: s.color }} aria-hidden />
+                      {s.label}
+                    </span>
+                    <span className="tabular font-medium text-foreground">
+                      {s.value}
+                      <span className="ml-1.5 text-xs font-normal text-muted">{Math.round((s.value / fleetTotal) * 100)}%</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* Attention + recent bookings */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <Panel
+          title="Needs attention"
+          description="Overdue returns, today's returns and pickups"
+          bodyClassName=""
+          actions={
+            <Link href="/dashboard/bookings" className="text-xs font-medium text-primary-text hover:underline">
+              All bookings
+            </Link>
+          }
+        >
+          {loading ? (
+            <div className="space-y-3 p-5">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+            </div>
+          ) : attention.length === 0 && !(d?.alerts.insurance_expiring.length) ? (
+            <EmptyState compact icon={CalendarCheck} title="Nothing needs attention" description="No overdue cars and nothing due back today." />
+          ) : (
+            <ul className="divide-y divide-border">
+              {attention.map(({ r, k }) => (
+                <AttentionRow key={`${k}-${r.id}`} row={r} kind={k} />
+              ))}
+              {d?.alerts.insurance_expiring.map((p) => (
+                <li key={p.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-warning-soft text-warning-text">
+                    <ShieldAlert className="size-4" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-foreground">
+                      {p.car} <span className="font-normal text-muted">· {p.license_plate}</span>
+                    </p>
+                    <p className="truncate text-xs text-muted">
+                      {p.insurer} insurance expires {formatDate(p.end_date)}
+                    </p>
+                  </div>
+                  <Link href={`/dashboard/cars/${p.car_id}`} className="shrink-0 text-xs font-medium text-warning-text hover:underline">
+                    {p.days_left}d left
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+
+        <Panel
+          title="Latest bookings"
+          description="Most recent activity from the transport desk"
+          bodyClassName=""
+          actions={
+            <Link href="/dashboard/bookings" className="text-xs font-medium text-primary-text hover:underline">
+              View all
+            </Link>
+          }
+        >
+          {loading ? (
+            <div className="space-y-3 p-5">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+            </div>
+          ) : !d?.recent_bookings.length ? (
+            <EmptyState compact title="No bookings yet" />
+          ) : (
+            <ul className="divide-y divide-border">
+              {d.recent_bookings.map((b) => (
+                <li key={b.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-foreground">{b.customer}</p>
+                    <p className="truncate text-xs text-muted">
+                      {b.car} · {formatDate(b.start_date, { day: "numeric", month: "short" })} – {formatDate(b.end_date, { day: "numeric", month: "short" })}
+                    </p>
+                  </div>
+                  <div className="hidden text-right sm:block">
+                    <p className="tabular text-sm font-medium text-foreground">{formatMoney(b.total_amount)}</p>
+                    <p className="text-xs text-muted">{titleCase(b.payment_status)}</p>
+                  </div>
+                  <StatusBadge status={b.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+
+      {/* Weekly bookings + top vehicles */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+        <Panel
+          title="Bookings this week"
+          description="New bookings per day"
+          actions={
+            trends?.dailyBookings ? (
+              <span className="tabular text-xs text-muted">
+                {trends.dailyBookings.reduce((s, x) => s + Number(x.bookings), 0)} total
+              </span>
+            ) : null
+          }
+        >
+          {!trends ? (
+            <Skeleton className="h-56 w-full" />
+          ) : (
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 200 }}>
+                <BarChart data={trends.dailyBookings} margin={{ top: 8, right: 0, left: -24, bottom: 0 }}>
+                  <CartesianGrid vertical={false} stroke={colors.grid} />
+                  <XAxis dataKey="day" tickLine={false} axisLine={false} tick={{ fill: colors.tick, fontSize: 12 }} />
+                  <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: colors.tick, fontSize: 12 }} />
+                  <Tooltip
+                    cursor={{ fill: colors.primarySoft }}
+                    contentStyle={tooltipStyle}
+                    labelFormatter={(l) => {
+                      const day = trends.dailyBookings.find((x) => x.day === l);
+                      return day ? formatDate(day.full_day, { weekday: "long", day: "numeric", month: "short" }) : l;
+                    }}
+                    formatter={(v) => [formatNumber(v), "Bookings"]}
+                  />
+                  <Bar dataKey="bookings" fill={colors.primary} radius={[4, 4, 0, 0]} maxBarSize={36} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          className="xl:col-span-2"
+          title="Top earning vehicles"
+          description="Lifetime revenue from paid bookings"
+          bodyClassName=""
+          actions={
+            <Link href="/dashboard/cars" className="text-xs font-medium text-primary-text hover:underline">
+              Fleet
+            </Link>
+          }
+        >
+          {!trends ? (
+            <div className="space-y-3 p-5">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+            </div>
+          ) : !trends.topCars.length ? (
+            <EmptyState compact icon={CarFront} title="No paid bookings yet" />
+          ) : (
+            <ul className="divide-y divide-border">
+              {trends.topCars.map((car, i) => (
+                <li key={car.id}>
+                  <Link href={`/dashboard/cars/${car.id}`} className="flex items-center gap-4 px-4 py-3 transition-colors hover:bg-surface-muted/60 sm:px-5">
+                    <span className="tabular w-5 text-sm font-medium text-muted">{i + 1}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {car.name} <span className="font-normal text-muted">· {car.license_plate}</span>
+                        </p>
+                        <p className="tabular shrink-0 text-sm font-semibold text-foreground">{formatMoney(car.revenue)}</p>
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-3">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-muted">
+                          <div className="h-full rounded-full bg-primary" style={{ width: `${(car.revenue / topRevenue) * 100}%` }} />
+                        </div>
+                        <span className="tabular shrink-0 text-xs text-muted">{car.bookings} bookings</span>
+                        <StatusBadge status={car.status} />
+                      </div>
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
       </div>
     </div>
   );
 }
-
-// Fallback mock data function
-// function getMockDashboardData(): DashboardData {
-//   return {
-//     metrics: {
-//       active_customers: 1240,
-//       revenue: 87200,
-//       available_cars: 45,
-//       recent_bookings: 1245,
-//     },
-//     bookingStatus: {
-//       active: 15,
-//       pending: 8,
-//       completed: 120,
-//       cancelled: 12,
-//     },
-//     carStatus: {
-//       Available: 45,
-//       Rented: 25,
-//       'Under Maintenance': 8,
-//       'Insurance Expired': 2,
-//     },
-//     trends: Array.from({ length: 12 }, (_, i) => ({
-//       month: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][i],
-//       month_full: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][i] + ' 2024',
-//       revenue: 50000 + Math.random() * 50000,
-//       bookings: 800 + Math.random() * 400,
-//     })),
-//     recentBookings: Array.from({ length: 10 }, (_, i) => ({
-//       id: `B-2024-${String(i + 1).padStart(3, '0')}`,
-//       customer: ['John Doe', 'Sarah Lee', 'Mark Smith', 'David Kim', 'Emma Wilson'][i % 5],
-//       vehicle: ['Tesla Model 3', 'Ford Explorer', 'BMW 5 Series', 'Toyota Camry', 'Honda Civic'][i % 5],
-//       pickup: '21 Sep 2024',
-//       return: '25 Sep 2024',
-//       location: ['Dhaka Airport', 'Bawari', 'Oakthan', 'Diaumondi', 'Mirpur'][i % 5],
-//       status: ['active', 'pending', 'completed', 'cancelled', 'active'][i % 5] as any,
-//       payment_status: ['paid', 'pending', 'paid', 'cancelled', 'paid'][i % 5],
-//       total_amount: 150 + Math.random() * 350,
-//     })),
-//     carDistribution: [
-//       { name: 'Petrol', value: 45, count: 45, color: '#3B82F6' },
-//       { name: 'Diesel', value: 25, count: 25, color: '#8B5CF6' },
-//       { name: 'Electric', value: 15, count: 15, color: '#10B981' },
-//       { name: 'Hybrid', value: 15, count: 15, color: '#EF4444' },
-//     ],
-//     dailyBookings: Array.from({ length: 7 }, (_, i) => ({
-//       day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i],
-//       full_day: `2024-09-${String(14 + i).padStart(2, '0')}`,
-//       bookings: 30 + Math.random() * 40,
-//     })),
-//     topCars: Array.from({ length: 5 }, (_, i) => ({
-//       id: `car-${i + 1}`,
-//       name: ['Tesla Model 3', 'BMW 5 Series', 'Ford Explorer', 'Toyota Camry', 'Honda Civic'][i],
-//       license_plate: [`ABC-${100 + i}`, `XYZ-${200 + i}`, `DEF-${300 + i}`, `GHI-${400 + i}`, `JKL-${500 + i}`][i],
-//       revenue: 15000 + Math.random() * 20000,
-//       bookings: 45 + Math.random() * 30,
-//       status: ['Available', 'Rented', 'Available', 'Under Maintenance', 'Available'][i],
-//       color: ['#3B82F6', '#8B5CF6', '#10B981', '#EF4444', '#F59E0B'][i],
-//     })),
-//   };
-// }

@@ -1,4 +1,4 @@
-import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
+import { createSlice, createAsyncThunk, createSelector, PayloadAction } from "@reduxjs/toolkit";
 import { RootState } from "../store";
 import apiService from "@/app/utils/APIPaths";
 import { Staff, SalaryPayment, StaffDashboardMetrics, DriverPerformance, DriverBooking } from "../types/staff";
@@ -67,8 +67,19 @@ export const fetchStaff = createAsyncThunk(
     search?: string;
   }, { rejectWithValue }) => {
     try {
-      const response = await apiService.fetchStaff(params);
-      return response.data;
+      if (params.page) {
+        const response = await apiService.fetchStaff(params);
+        return response.data;
+      }
+      // No page requested: load the whole team so filters and totals are complete.
+      const results: unknown[] = [];
+      for (let page = 1; page <= 50; page++) {
+        const { data } = await apiService.fetchStaff({ ...params, page });
+        if (!data?.results) return data;
+        results.push(...data.results);
+        if (!data.next) break;
+      }
+      return results;
     } catch (error: any) {
       return rejectWithValue(getErrorMessage(error));
     }
@@ -207,41 +218,8 @@ export const fetchDriverPerformance = createAsyncThunk(
   }
 );
 
-export const fetchSalaryPayments = createAsyncThunk(
-  "staff/fetchSalaryPayments",
-  async (params: any, { rejectWithValue }) => {
-    try {
-      const response = await apiService.fetchSalaryPayments(params);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const createSalaryPayment = createAsyncThunk(
-  "staff/createSalaryPayment",
-  async (data: any, { rejectWithValue }) => {
-    try {
-      const response = await apiService.createSalaryPayment(data);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const bulkPaySalaries = createAsyncThunk(
-  "staff/bulkPaySalaries",
-  async (data: any, { rejectWithValue }) => {
-    try {
-      const response = await apiService.bulkPaySalaries(data);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
 const staffSlice = createSlice({
   name: 'staff',
@@ -544,10 +522,9 @@ export const selectStaffFilters = (state: RootState) => state.staff.filters;
 export const selectStaffSearchTerm = (state: RootState) => state.staff.searchTerm;
 export const selectStaffPagination = (state: RootState) => state.staff.pagination;
 
-export const selectFilteredStaff = (state: RootState) => {
-  const { staff, searchTerm, filters } = state.staff;
-  
-  return staff.filter(staff => {
+export const selectFilteredStaff = createSelector(
+  [(state: RootState) => state.staff.staff, (state: RootState) => state.staff.searchTerm, (state: RootState) => state.staff.filters],
+  (staff, searchTerm, filters) => staff.filter(staff => {
     // Search filter
     const matchesSearch = searchTerm === '' || 
       staff.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -560,7 +537,7 @@ export const selectFilteredStaff = (state: RootState) => {
     
     // Department filter
     const matchesDepartment = filters.department === 'all' || 
-      (staff.department && staff.department.toLowerCase() === filters.department);
+      (staff.department && staff.department.toLowerCase() === filters.department.toLowerCase());
     
     // Status filter
     const matchesStatus = filters.status === 'all' || staff.status === filters.status;
@@ -571,7 +548,7 @@ export const selectFilteredStaff = (state: RootState) => {
     
     return matchesSearch && matchesRole && matchesDepartment && 
            matchesStatus && matchesEmploymentType;
-  });
-};
+  })
+);
 
 export default staffSlice.reducer;

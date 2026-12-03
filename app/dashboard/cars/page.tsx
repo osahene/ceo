@@ -1,901 +1,657 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useSelector, useDispatch } from "react-redux";
-import { RootState, AppDispatch } from "../../lib/store/store";
-import { fetchCars, updateCar, deleteCar, fetchCarById } from "../../lib/store/slices/carsSlice";
-import { useRouter } from "next/navigation";
-import MetricsGrid from "@/app/components/homepage/MetricsGrid";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useDispatch, useSelector } from "react-redux";
 import {
+  Banknote,
+  CarFront,
+  Gauge,
+  LayoutGrid,
+  List,
+  MoreHorizontal,
+  Pencil,
   Plus,
-  Car,
-  TrendingUp,
-  Wrench,
-  Filter,
-  Search,
-  ReceiptCent,
-  X,
+  Trash2,
   Upload,
-  AlertTriangle,
+  Wrench,
+  X,
 } from "lucide-react";
-import type { Car as CarType, CarFormData } from "@/app/lib/store/types/car";
+import PageHeader from "@/app/components/ui/PageHeader";
+import StatCard from "@/app/components/ui/StatCard";
+import EmptyState, { ErrorState } from "@/app/components/ui/EmptyState";
+import Modal, { ConfirmDialog } from "@/app/components/ui/Modal";
+import { StatusBadge } from "@/app/components/ui/Badge";
+import { Field, SearchInput, Segmented, Skeleton } from "@/app/components/ui/Controls";
+import Popover from "@/app/components/shell/Popover";
+import { deleteCar, fetchCarById, fetchCars, updateCar } from "@/app/lib/store/slices/carsSlice";
+import type { AppDispatch, RootState } from "@/app/lib/store/store";
+import type { Car, CarFormData } from "@/app/lib/store/types/car";
+import { formatMoney, formatNumber, titleCase } from "@/app/lib/format";
+import { useOnDataSynced } from "@/app/lib/live";
+
+type StatusFilter = "all" | "available" | "on_rent" | "reserved" | "maintenance" | "retired";
+const ON_RENT = new Set(["rented", "extended_booking"]);
+
+function matchesStatus(car: Car, f: StatusFilter) {
+  if (f === "all") return true;
+  if (f === "on_rent") return ON_RENT.has(car.status);
+  return car.status === f;
+}
+
+const num = (v: unknown) => Number(v) || 0;
+
+type EditForm = Partial<CarFormData> & { color_hex?: string };
+
+const EDIT_FIELDS: (keyof EditForm)[] = [
+  "make", "model", "year", "color", "color_hex", "license_plate", "vin", "purchase_price",
+  "purchase_date", "car_type", "fuel_type", "transmission", "seats", "mileage", "features", "description",
+];
+
+function toForm(car: Car): EditForm {
+  return {
+    make: car.make,
+    model: car.model,
+    year: car.year,
+    color: car.color ?? "",
+    color_hex: car.color_hex ?? "#3b82f6",
+    license_plate: car.license_plate ?? "",
+    vin: car.vin ?? "",
+    purchase_price: car.purchase_price != null ? num(car.purchase_price) : undefined,
+    purchase_date: car.purchase_date ?? undefined,
+    car_type: car.car_type ?? "",
+    fuel_type: car.fuel_type ?? "petrol",
+    transmission: car.transmission ?? "automatic",
+    seats: car.seats ?? 5,
+    mileage: car.mileage ?? 0,
+    features: car.features ?? [],
+    description: car.description ?? "",
+  };
+}
+
+function CarImage({ car, className = "" }: { car: Car; className?: string }) {
+  const src = car.images?.[0];
+  return src ? (
+    // eslint-disable-next-line @next/next/no-img-element -- images come from an external media host
+    <img src={src} alt={`${car.make} ${car.model}`} loading="lazy" className={`h-full w-full object-cover ${className}`} />
+  ) : (
+    <div className="flex h-full w-full items-center justify-center text-muted/40">
+      <CarFront className="size-10" aria-hidden />
+    </div>
+  );
+}
+
+function CarActions({ car, onEdit, onDelete }: { car: Car; onEdit: () => void; onDelete: () => void }) {
+  return (
+    <Popover
+      label={`Actions for ${car.make} ${car.model}`}
+      width="w-44"
+      trigger={({ toggle, open }) => (
+        <button type="button" className="btn-icon" onClick={toggle} aria-expanded={open} aria-label="More actions">
+          <MoreHorizontal className="size-4" />
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="p-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              onEdit();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-foreground hover:bg-surface-muted"
+          >
+            <Pencil className="size-4 text-muted" /> Edit details
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              onDelete();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-danger-text hover:bg-danger-soft"
+          >
+            <Trash2 className="size-4" /> Delete car
+          </button>
+        </div>
+      )}
+    </Popover>
+  );
+}
 
 export default function CarsPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const router = useRouter();
-  const { cars, loading, error } = useSelector((state: RootState) => state.cars);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [filter, setFilter] = useState("all");
+  const { cars, loading, error } = useSelector((s: RootState) => s.cars);
 
-  const [selectedCar, setSelectedCar] = useState<CarType | null>(null);
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [detailedCar, setDetailedCar] = useState<CarType | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<StatusFilter>("all");
+  const [view, setView] = useState<"grid" | "table">("grid");
 
-  // Edit form state
+  // Edit state
+  const [editing, setEditing] = useState<Car | null>(null);
+  const [form, setForm] = useState<EditForm>({});
+  const [initial, setInitial] = useState<EditForm>({});
+  const [detailLoading, setDetailLoading] = useState(false);
   const [imagesToKeep, setImagesToKeep] = useState<string[]>([]);
-  const [editFormData, setEditFormData] = useState<Partial<CarFormData>>({});
   const [newImages, setNewImages] = useState<File[]>([]);
-  const [newImagePreviews, setNewImagePreviews] = useState<string[]>([]);
+  const [previews, setPreviews] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    dispatch(fetchCars());
+  // Delete state
+  const [deleting, setDeleting] = useState<Car | null>(null);
+  const [deleteDetail, setDeleteDetail] = useState<Car | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const load = useCallback(() => {
+    void dispatch(fetchCars());
   }, [dispatch]);
+  useEffect(load, [load]);
+  useOnDataSynced(load);
 
-  useEffect(() => {
-    return () => {
-      newImagePreviews.forEach(url => URL.revokeObjectURL(url));
-    };
-  }, [newImagePreviews]);
+  useEffect(() => () => previews.forEach((u) => URL.revokeObjectURL(u)), [previews]);
 
-
-  useEffect(() => {
-    if (isDeleteModalOpen && selectedCar) {
-      dispatch(fetchCarById(selectedCar.id)).then((action) => {
-        if (action.payload) {
-          setDetailedCar(action.payload as CarType);
-        }
-      });
-    } else {
-      setDetailedCar(null);
-    }
-  }, [isDeleteModalOpen, selectedCar, dispatch]);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      const files = Array.from(e.target.files);
-      setNewImages(files);
-      const previews = files.map(file => URL.createObjectURL(file));
-      setNewImagePreviews(previews);
-    }
-  };
-
-  // Open edit modal and pre‑fill form
-  const handleEditClick = (car: CarType) => {
-    setSelectedCar(car);
-    // Map Car to CarFormData (excluding insurance fields)
-    setEditFormData({
-      make: car.make,
-      model: car.model,
-      year: car.year,
-      color: car.color,
-      license_plate: car.license_plate || "",
-      vin: car.vin || "",
-      purchase_price: car.purchasePrice || 0,    // adjust if property name differs
-      purchase_date: car.registrationDate || new Date().toISOString().split("T")[0],
-      car_type: car.car_type || "",
-      fuel_type: car.fuel_type || "petrol",
-      transmission: car.transmission || "automatic",
-      seats: car.seats || 5,
-      mileage: car.mileage || 0,
-      features: car.features || [],
-      description: car.description || "",
-      // images are handled separately via existingImages in the UI
+  const counts = useMemo(() => {
+    const c: Record<StatusFilter, number> = { all: cars.length, available: 0, on_rent: 0, reserved: 0, maintenance: 0, retired: 0 };
+    cars.forEach((car) => {
+      if (ON_RENT.has(car.status)) c.on_rent++;
+      else if (car.status in c) c[car.status as StatusFilter]++;
     });
-    setImagesToKeep(car.images || []);
+    return c;
+  }, [cars]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cars.filter(
+      (car) =>
+        matchesStatus(car, filter) &&
+        (!q || `${car.make} ${car.model} ${car.color} ${car.license_plate ?? ""} ${car.year}`.toLowerCase().includes(q))
+    );
+  }, [cars, search, filter]);
+
+  const totals = useMemo(() => {
+    const revenue = cars.reduce((s, c) => s + num(c.total_revenue), 0);
+    const expenses = cars.reduce((s, c) => s + num(c.total_expenses), 0);
+    const operational = cars.filter((c) => c.status !== "retired").length;
+    return { revenue, expenses, profit: revenue - expenses, operational };
+  }, [cars]);
+
+  // ---- Edit ---------------------------------------------------------------
+  const openEdit = async (car: Car) => {
+    setEditing(car);
+    const f = toForm(car);
+    setForm(f);
+    setInitial(f);
+    setImagesToKeep(car.images ?? []);
     setNewImages([]);
-    setIsEditModalOpen(true);
+    setPreviews([]);
+    // The list omits purchase details and type; load the full record before editing.
+    setDetailLoading(true);
+    const res = await dispatch(fetchCarById(car.id));
+    if (fetchCarById.fulfilled.match(res) && res.payload) {
+      const full = toForm({ ...car, ...res.payload });
+      setForm(full);
+      setInitial(full);
+    }
+    setDetailLoading(false);
   };
 
-  // Open delete modal
-  const handleDeleteClick = (car: CarType) => {
-    setSelectedCar(car);
-    setIsDeleteModalOpen(true);
+  const closeEdit = () => {
+    if (saving) return;
+    setEditing(null);
   };
 
-  // Close modals and reset state
-  const closeModals = () => {
-    setIsEditModalOpen(false);
-    setIsDeleteModalOpen(false);
-    setSelectedCar(null);
-    setEditFormData({});
-    setNewImages([]);
-    setImagesToKeep([]);
-    setNewImagePreviews([]);
-  };
+  const set = <K extends keyof EditForm>(key: K, value: EditForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
-  // Handle edit form submission
-  const handleEditSubmit = async (e: React.FormEvent) => {
+  const submitEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCar) return;
-
-    // Build FormData
-    const formData = new FormData();
-    Object.entries(editFormData).forEach(([key, value]) => {
-      if (value !== undefined && value !== null) {
-        if (Array.isArray(value)) {
-          formData.append(key, JSON.stringify(value));
-        } else {
-          formData.append(key, String(value));
-        }
-      }
+    if (!editing) return;
+    const fd = new FormData();
+    let changes = 0;
+    EDIT_FIELDS.forEach((key) => {
+      const now = form[key];
+      const before = initial[key];
+      if (JSON.stringify(now ?? "") === JSON.stringify(before ?? "")) return;
+      if (now === undefined || now === null) return;
+      fd.append(key, Array.isArray(now) ? JSON.stringify(now.filter(Boolean)) : String(now));
+      changes++;
     });
-
-    // Append images_to_keep as a JSON string
-    formData.append('images_to_keep', JSON.stringify(imagesToKeep));
-
-    // Append new images
-    newImages.forEach((file) => {
-      formData.append("new_images", file);
-    });
-
-    // Dispatch update action
-    await dispatch(updateCar({ id: selectedCar.id, carData: formData as any }));
-    closeModals();
+    const originalImages = editing.images ?? [];
+    if (imagesToKeep.length !== originalImages.length || newImages.length) {
+      fd.append("images_to_keep", JSON.stringify(imagesToKeep));
+      newImages.forEach((file) => fd.append("new_images", file));
+      changes++;
+    }
+    if (!changes) {
+      setEditing(null);
+      return;
+    }
+    setSaving(true);
+    const res = await dispatch(updateCar({ id: editing.id, carData: fd }));
+    setSaving(false);
+    if (updateCar.fulfilled.match(res)) setEditing(null);
   };
 
-  // Handle delete confirmation
-  const handleDeleteConfirm = async () => {
-    if (!selectedCar) return;
-    setDeleting(true);
-    await dispatch(deleteCar(selectedCar.id));
-    setDeleting(false);
-    closeModals();
+  // ---- Delete -------------------------------------------------------------
+  const openDelete = async (car: Car) => {
+    setDeleting(car);
+    setDeleteDetail(null);
+    const res = await dispatch(fetchCarById(car.id));
+    if (fetchCarById.fulfilled.match(res)) setDeleteDetail(res.payload as Car);
   };
 
-
-
-  const filteredCars = cars.filter((car) => {
-    const matchesSearch =
-      car.make.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      car.model.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      car.color.toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchesFilter = filter === "all" || filter === car.status;
-
-    return matchesSearch && matchesFilter;
-  });
-
-  const handleCarClick = (car: (typeof cars)[0]) => {
-    router.push(`/dashboard/cars/${car.id}`);
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    await dispatch(deleteCar(deleting.id));
+    setDeleteBusy(false);
+    setDeleting(null);
   };
 
-  const getProfitColor = (profit: number) => {
-    if (profit > 0) return "text-green-600 dark:text-green-400";
-    if (profit < 0) return "text-red-600 dark:text-red-400";
-    return "text-gray-600 dark:text-gray-400";
-  };
+  const detailCounts = deleteDetail as unknown as Record<string, unknown[] | undefined> | null;
 
-  // Calculate totals
-  const totalRevenue = cars.reduce((sum, car) => sum + Number(car.total_revenue), 0);
-  const totalExpenses = cars.reduce((sum, car) => sum + Number(car.total_expenses), 0);
-  const maintenanceCount = cars.filter((car) => car.status === "maintenance").length;
-
-  const carMetrics = [
-    {
-      title: "Total Cars",
-      value: cars.length,
-      change: "0%",
-      icon: Car,
-      color: "from-pink-500 to-rose-500",
-    },
-    {
-      title: "Total Revenue",
-      value: totalRevenue,
-      change: "",
-      icon: TrendingUp,
-      color: "from-blue-500 to-indigo-500",
-    },
-    {
-      title: "Total Expenses",
-      value: `¢${totalExpenses.toLocaleString()}`,
-      change: "",
-      icon: ReceiptCent,
-      color: "from-red-500 to-orange-500",
-    },
-    {
-      title: "Under Maintenance",
-      value: maintenanceCount,
-      change: "",
-      icon: Wrench,
-      color: "from-yellow-500 to-amber-500",
-    },
-  ];
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-800 dark:text-white">
-            Fleet Management
-          </h2>
-          <p className="text-gray-600 dark:text-gray-400">
-            Manage your rental fleet and vehicle information
-          </p>
-        </div>
-        <button
-          onClick={() => router.push("/dashboard/cars/new")}
-          className="inline-flex items-center px-4 py-2 bg-linear-to-r from-blue-600 to-indigo-600 text-white rounded-lg hover:opacity-90 transition-opacity"
-        >
-          <Plus className="w-5 h-5 mr-2" />
-          Register a New Car
-        </button>
+      <PageHeader
+        title="Fleet"
+        description="Every vehicle, where it is now, and what it earns versus what it costs."
+        actions={
+          <Link href="/dashboard/cars/new" className="btn btn-primary">
+            <Plus className="size-4" />
+            Register car
+          </Link>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <StatCard label="Vehicles" value={formatNumber(totals.operational)} icon={CarFront} hint={`${counts.retired} retired`} loading={loading && !cars.length} />
+        <StatCard
+          label="Available now"
+          value={formatNumber(counts.available)}
+          icon={Gauge}
+          tone="success"
+          hint={`${counts.on_rent} on rent · ${counts.reserved} reserved`}
+          loading={loading && !cars.length}
+        />
+        <StatCard
+          label="Lifetime net profit"
+          value={formatMoney(totals.profit)}
+          icon={Banknote}
+          tone={totals.profit >= 0 ? "success" : "danger"}
+          hint={`${formatMoney(totals.revenue)} revenue`}
+          loading={loading && !cars.length}
+        />
+        <StatCard
+          label="In maintenance"
+          value={formatNumber(counts.maintenance)}
+          icon={Wrench}
+          tone={counts.maintenance ? "warning" : "neutral"}
+          hint={`${formatMoney(totals.expenses)} total expenses`}
+          loading={loading && !cars.length}
+        />
       </div>
 
-      {/* Stats */}
-      <MetricsGrid metrics={carMetrics} />
-
-      {/* Filters and Search */}
-      <div className="flex flex-col md:flex-row gap-4">
-        <div className="flex-1">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
-            <input
-              type="text"
-              placeholder="Search cars by make, model, or color..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-            />
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <Segmented
+          label="Vehicle status"
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: "All", count: counts.all },
+            { value: "available", label: "Available", count: counts.available },
+            { value: "on_rent", label: "On rent", count: counts.on_rent },
+            { value: "reserved", label: "Reserved", count: counts.reserved },
+            { value: "maintenance", label: "Maintenance", count: counts.maintenance },
+            { value: "retired", label: "Retired", count: counts.retired },
+          ]}
+        />
+        <div className="flex items-center gap-2">
+          <SearchInput value={search} onChange={setSearch} placeholder="Search make, model, plate" className="w-full lg:w-72" />
+          <div className="hidden rounded-lg bg-surface-muted p-1 sm:flex" role="group" aria-label="Layout">
+            <button
+              type="button"
+              onClick={() => setView("grid")}
+              aria-pressed={view === "grid"}
+              className={`rounded-md p-1.5 ${view === "grid" ? "bg-surface text-foreground shadow-sm" : "text-muted"}`}
+              aria-label="Grid view"
+            >
+              <LayoutGrid className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setView("table")}
+              aria-pressed={view === "table"}
+              className={`rounded-md p-1.5 ${view === "table" ? "bg-surface text-foreground shadow-sm" : "text-muted"}`}
+              aria-label="Table view"
+            >
+              <List className="size-4" />
+            </button>
           </div>
         </div>
-        <div className="flex items-center space-x-4">
-          <select
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-          >
-            <option value="all">All Status</option>
-            <option value="available">Available</option>
-            <option value="rented">Rented</option>
-            <option value="maintenance">Maintenance</option>
-            <option value="retired">Retired</option>
-          </select>
-          <button className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg">
-            <Filter className="w-5 h-5 text-gray-600 dark:text-gray-300" />
-          </button>
+      </div>
+
+      {loading && !cars.length ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-72" />
+          ))}
         </div>
-      </div>
-
-      {/* Cars Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredCars.map((car) => {
-          const profit = car.total_revenue - car.total_expenses;
-          const backgroundColor = car.color || "#3B82F6";
-
-          return (
-            <div
-              key={car.id}
-              className="group relative bg-white dark:bg-gray-800 rounded-xl shadow-lg overflow-hidden transform transition-all duration-300 hover:-translate-y-1 hover:shadow-xl"
-            >
-              {/* Car Color Background */}
-              <div className="h-32 w-full relative overflow-hidden" style={{ backgroundColor }}>
-                {car.images && car.images.length > 0 ? (
-                  <img
-                    src={car.images[0]} // Using the first image URL from your Django /media/
-                    alt={`${car.make} ${car.model}`}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="absolute inset-0 bg-linear-to-t from-black/20 to-transparent" />
-                )}
-              </div>
-
-              {/* Car Info */}
-              <div className="p-6">
-                <div className="flex items-start justify-between mb-4">
-                  <div>
-                    <h3 className="text-xl font-bold text-gray-800 dark:text-white">
-                      {car.make} {car.model}
-                    </h3>
-                    <p className="text-gray-600 dark:text-gray-400">
-                      {car.year}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Stats */}
-                <div className="grid grid-cols-2 gap-4 mb-4">
-                  <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3">
-                    <p className="text-sm text-gray-600 dark:text-gray-400">
-                      Revenue
-                    </p>
-                    <p className="text-lg font-semibold text-gray-800 dark:text-white">
-                      ¢{car.total_revenue.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3">
-                    <p className="text-sm text-gray-600 dark:text-gray-400">
-                      Expenses
-                    </p>
-                    <p className="text-lg font-semibold text-gray-800 dark:text-white">
-                      ¢{car.total_expenses.toLocaleString()}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Profit */}
-                <div
-                  className={`text-center p-3 rounded-lg mb-4 ${profit >= 0
-                    ? "bg-green-50 dark:bg-green-900/20"
-                    : "bg-red-50 dark:bg-red-900/20"
-                    }`}
-                >
-                  <p className="text-sm text-gray-600 dark:text-gray-400">
-                    Net Profit
-                  </p>
-                  <p className={`text-xl font-bold ${getProfitColor(profit)}`}>
-                    ¢{Math.abs(profit).toLocaleString()}{" "}
-                    {profit >= 0 ? "Profit" : "Loss"}
-                  </p>
-                </div>
-                <div className="my-4">
-                  <button
-                    onClick={() => handleCarClick(car)}
-                    className="w-full bg-gray-600 cursor-pointer  dark:text-white py-2 rounded-lg  transition font-medium ">
-                    View Details
-                  </button>
-                </div>
-
-                {/* Rating and Status */}
-                <div className="flex items-center justify-between">
-                  {/* <div className="flex items-center space-x-1">
-                    {[...Array(5)].map((_, i) => (
-                      <Star
-                        key={i}
-                        className={`w-5 h-5 ${
-                          i < Math.floor(car.rating)
-                            ? "text-yellow-500 fill-current"
-                            : "text-gray-300 dark:text-gray-600"
-                        }`}
-                      />
-                    ))}
-                    <span className="ml-2 text-sm text-gray-600 dark:text-gray-400">
-                      {car.rating.toFixed(1)}
-                    </span>
-                  </div> */}
-                  <span
-                    className={`
-                    px-3 py-1 rounded-full text-sm font-medium
-                    ${car.status === "available"
-                        ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-                        : ""
-                      }
-                    ${car.status === "rented"
-                        ? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-                        : ""
-                      }
-                    ${car.status === "maintenance"
-                        ? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-                        : ""
-                      }
-                    ${car.status === "retired"
-                        ? "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-                        : ""
-                      }
-                  `}
-                  >
-                    {car.status.charAt(0).toUpperCase() + car.status.slice(1)}
+      ) : error && !cars.length ? (
+        <div className="card">
+          <ErrorState message={error} onRetry={load} />
+        </div>
+      ) : !filtered.length ? (
+        <div className="card">
+          <EmptyState
+            icon={CarFront}
+            title={cars.length ? "No vehicles match" : "No vehicles registered yet"}
+            description={cars.length ? "Try a different search or status." : "Register the first car to start tracking the fleet."}
+            action={
+              !cars.length && (
+                <Link href="/dashboard/cars/new" className="btn btn-primary">
+                  <Plus className="size-4" /> Register car
+                </Link>
+              )
+            }
+          />
+        </div>
+      ) : view === "grid" ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((car) => {
+            const profit = num(car.total_revenue) - num(car.total_expenses);
+            return (
+              <article key={car.id} className="card group flex flex-col overflow-hidden">
+                <Link href={`/dashboard/cars/${car.id}`} className="relative block aspect-[16/9] overflow-hidden bg-surface-muted">
+                  <CarImage car={car} className="transition-transform duration-300 group-hover:scale-[1.03]" />
+                  <span className="absolute top-3 left-3">
+                    <StatusBadge status={car.status} />
                   </span>
-
-                  <button
-                    onClick={() => handleEditClick(car)}
-                    className="flex cursor-pointer text-center bg-blue-700 hover:bg-blue-400 px-6 py-2 rounded-lg"
-                  >
-                    <span className="text-sm text-white">Edit</span>
-                  </button>
-                  <button
-                    onClick={() => handleDeleteClick(car)}
-                    className="flex cursor-pointer text-center bg-red-600 hover:bg-red-400 px-6 py-2 rounded-lg"
-                  >
-                    <span className="text-sm text-white">Delete</span>
-                  </button>
+                </Link>
+                <div className="flex flex-1 flex-col p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <Link href={`/dashboard/cars/${car.id}`} className="block truncate font-semibold text-foreground hover:text-primary-text">
+                        {car.make} {car.model} <span className="font-normal text-muted">{car.year}</span>
+                      </Link>
+                      <p className="mt-0.5 flex items-center gap-2 text-sm text-muted">
+                        <span className="rounded border border-border bg-surface-muted px-1.5 font-mono text-xs text-foreground">
+                          {car.license_plate || "—"}
+                        </span>
+                        <span
+                          className="size-3 rounded-full ring-1 ring-border"
+                          style={{ backgroundColor: car.color_hex || undefined }}
+                          aria-hidden
+                        />
+                        <span className="truncate">{titleCase(car.color)}</span>
+                      </p>
+                    </div>
+                    <CarActions car={car} onEdit={() => openEdit(car)} onDelete={() => openDelete(car)} />
+                  </div>
+                  <p className="mt-2 text-xs text-muted">
+                    {[titleCase(car.fuel_type), titleCase(car.transmission), car.seats ? `${car.seats} seats` : null, car.mileage != null ? `${formatNumber(car.mileage)} km` : null]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                  <div className="flex-1" />
+                  <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-3 text-xs">
+                    <div>
+                      <dt className="text-muted">Revenue</dt>
+                      <dd className="tabular mt-0.5 font-semibold text-foreground">{formatMoney(car.total_revenue)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted">Expenses</dt>
+                      <dd className="tabular mt-0.5 font-semibold text-foreground">{formatMoney(car.total_expenses)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted">Net</dt>
+                      <dd className={`tabular mt-0.5 font-semibold ${profit >= 0 ? "text-success-text" : "text-danger-text"}`}>
+                        {formatMoney(profit)}
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {filteredCars.length === 0 && (
-        <div className="text-center py-12">
-          <Car className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-          <h3 className="text-lg font-medium text-gray-800 dark:text-white mb-2">
-            No cars found
-          </h3>
-          <p className="text-gray-600 dark:text-gray-400">
-            {searchTerm
-              ? "Try adjusting your search terms"
-              : "Register your first car to get started"}
-          </p>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="card overflow-x-auto">
+          <table className="table-base">
+            <thead>
+              <tr>
+                <th>Vehicle</th>
+                <th>Plate</th>
+                <th>Status</th>
+                <th className="text-right">Revenue</th>
+                <th className="text-right">Expenses</th>
+                <th className="text-right">Net</th>
+                <th className="w-10" />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((car) => {
+                const profit = num(car.total_revenue) - num(car.total_expenses);
+                return (
+                  <tr key={car.id}>
+                    <td>
+                      <Link href={`/dashboard/cars/${car.id}`} className="flex items-center gap-3">
+                        <span className="h-10 w-14 shrink-0 overflow-hidden rounded-md bg-surface-muted">
+                          <CarImage car={car} />
+                        </span>
+                        <span>
+                          <span className="block font-medium text-foreground hover:text-primary-text">
+                            {car.make} {car.model}
+                          </span>
+                          <span className="text-xs text-muted">
+                            {car.year} · {titleCase(car.fuel_type)}
+                          </span>
+                        </span>
+                      </Link>
+                    </td>
+                    <td className="font-mono text-xs">{car.license_plate}</td>
+                    <td>
+                      <StatusBadge status={car.status} />
+                    </td>
+                    <td className="tabular text-right">{formatMoney(car.total_revenue)}</td>
+                    <td className="tabular text-right">{formatMoney(car.total_expenses)}</td>
+                    <td className={`tabular text-right font-medium ${profit >= 0 ? "text-success-text" : "text-danger-text"}`}>{formatMoney(profit)}</td>
+                    <td>
+                      <CarActions car={car} onEdit={() => openEdit(car)} onDelete={() => openDelete(car)} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
-      {/* Edit Modal */}
-      {isEditModalOpen && selectedCar && (
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:block sm:p-0">
-            <div className="inset-0 transition-opacity" aria-hidden="true">
-              <div className="inset-0 bg-gray-500 dark:bg-gray-900 opacity-75"></div>
-            </div>
-            <span className="hidden sm:inline-block sm:align-middle sm:h-screen" aria-hidden="true">
-              &#8203;
-            </span>
-            <div className="inline-block align-bottom bg-white dark:bg-gray-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full">
-              <form onSubmit={handleEditSubmit}>
-                <div className="bg-white dark:bg-gray-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
-                  <div className="flex justify-between items-center mb-4">
-                    <h3 className="text-lg font-medium text-gray-900 dark:text-white">
-                      Edit Car
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={closeModals}
-                      className="text-gray-400 hover:text-gray-500"
-                    >
-                      <X className="w-6 h-6" />
-                    </button>
-                  </div>
+      {/* Edit */}
+      <Modal
+        open={!!editing}
+        onClose={closeEdit}
+        size="lg"
+        dismissible={!saving}
+        title={editing ? `Edit ${editing.make} ${editing.model}` : ""}
+        description="Only the fields you change are saved."
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={closeEdit} disabled={saving}>
+              Cancel
+            </button>
+            <button type="submit" form="edit-car" className="btn btn-primary" disabled={saving || detailLoading}>
+              {saving ? "Saving…" : "Save changes"}
+            </button>
+          </>
+        }
+      >
+        <form id="edit-car" onSubmit={submitEdit} className="space-y-5">
+          {detailLoading && <p className="rounded-lg bg-surface-muted px-3 py-2 text-xs text-muted">Loading full vehicle record…</p>}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Make" htmlFor="ec-make" required>
+              <input id="ec-make" className="input" value={form.make ?? ""} onChange={(e) => set("make", e.target.value)} required />
+            </Field>
+            <Field label="Model" htmlFor="ec-model" required>
+              <input id="ec-model" className="input" value={form.model ?? ""} onChange={(e) => set("model", e.target.value)} required />
+            </Field>
+            <Field label="Year" htmlFor="ec-year" required>
+              <input id="ec-year" type="number" min={1990} max={2100} className="input" value={form.year ?? ""} onChange={(e) => set("year", parseInt(e.target.value) || undefined)} required />
+            </Field>
+            <Field label="Licence plate" htmlFor="ec-plate" required>
+              <input id="ec-plate" className="input font-mono uppercase" value={form.license_plate ?? ""} onChange={(e) => set("license_plate", e.target.value.toUpperCase())} required />
+            </Field>
+            <Field label="Colour" htmlFor="ec-color" hint="Name shown to customers, e.g. Silver">
+              <div className="flex gap-2">
+                <input id="ec-color" className="input" value={form.color ?? ""} onChange={(e) => set("color", e.target.value)} />
+                <input
+                  type="color"
+                  aria-label="Colour swatch"
+                  value={form.color_hex ?? "#3b82f6"}
+                  onChange={(e) => set("color_hex", e.target.value)}
+                  className="h-[38px] w-12 shrink-0 cursor-pointer rounded-lg border border-border-strong bg-surface p-1"
+                />
+              </div>
+            </Field>
+            <Field label="Body type" htmlFor="ec-type" hint="e.g. Sedan, SUV">
+              <input id="ec-type" className="input" value={form.car_type ?? ""} onChange={(e) => set("car_type", e.target.value)} />
+            </Field>
+            <Field label="Fuel" htmlFor="ec-fuel">
+              <select id="ec-fuel" className="input" value={form.fuel_type ?? "petrol"} onChange={(e) => set("fuel_type", e.target.value as CarFormData["fuel_type"])}>
+                <option value="petrol">Petrol</option>
+                <option value="diesel">Diesel</option>
+                <option value="electric">Electric</option>
+                <option value="hybrid">Hybrid</option>
+              </select>
+            </Field>
+            <Field label="Transmission" htmlFor="ec-trans">
+              <select id="ec-trans" className="input" value={form.transmission ?? "automatic"} onChange={(e) => set("transmission", e.target.value as CarFormData["transmission"])}>
+                <option value="automatic">Automatic</option>
+                <option value="manual">Manual</option>
+              </select>
+            </Field>
+            <Field label="Seats" htmlFor="ec-seats">
+              <input id="ec-seats" type="number" min={1} className="input" value={form.seats ?? ""} onChange={(e) => set("seats", parseInt(e.target.value) || undefined)} />
+            </Field>
+            <Field label="Mileage (km)" htmlFor="ec-mileage">
+              <input id="ec-mileage" type="number" min={0} className="input" value={form.mileage ?? ""} onChange={(e) => set("mileage", parseInt(e.target.value) || 0)} />
+            </Field>
+            <Field label="Purchase price (GH₵)" htmlFor="ec-price">
+              <input
+                id="ec-price"
+                type="number"
+                min={0}
+                step="0.01"
+                className="input"
+                value={form.purchase_price ?? ""}
+                onChange={(e) => set("purchase_price", e.target.value === "" ? undefined : parseFloat(e.target.value))}
+                disabled={detailLoading}
+              />
+            </Field>
+            <Field label="Purchase date" htmlFor="ec-date">
+              <input id="ec-date" type="date" className="input" value={form.purchase_date ?? ""} onChange={(e) => set("purchase_date", e.target.value)} disabled={detailLoading} />
+            </Field>
+            <Field label="VIN" htmlFor="ec-vin" className="sm:col-span-2">
+              <input id="ec-vin" className="input font-mono uppercase" value={form.vin ?? ""} onChange={(e) => set("vin", e.target.value.toUpperCase())} />
+            </Field>
+            <Field label="Features" htmlFor="ec-features" hint="Separate with commas, e.g. Bluetooth, Reverse camera" className="sm:col-span-2">
+              <input
+                id="ec-features"
+                className="input"
+                value={(form.features ?? []).join(", ")}
+                onChange={(e) => set("features", e.target.value.split(",").map((f) => f.trim()))}
+              />
+            </Field>
+            <Field label="Description" htmlFor="ec-desc" hint="Shown on the public website" className="sm:col-span-2">
+              <textarea id="ec-desc" rows={3} className="input" value={form.description ?? ""} onChange={(e) => set("description", e.target.value)} />
+            </Field>
+          </div>
 
-                  {/* Form fields (similar to registration, excluding insurance) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {/* Make */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Make
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.make || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, make: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* Model */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Model
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.model || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, model: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* Year */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Year
-                      </label>
-                      <input
-                        type="number"
-                        value={editFormData.year || new Date().getFullYear()}
-                        onChange={(e) =>
-                          setEditFormData({
-                            ...editFormData,
-                            year: parseInt(e.target.value),
-                          })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* Color */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Color
-                      </label>
-                      <input
-                        type="color"
-                        value={editFormData.color || "#3B82F6"}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, color: e.target.value })
-                        }
-                        className="mt-1 block w-full h-10 border border-gray-300 dark:border-gray-600 rounded-md"
-                      />
-                    </div>
-                    {/* License Plate */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        License Plate
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.license_plate || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, license_plate: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* VIN */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        VIN
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.vin || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, vin: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      />
-                    </div>
-                    {/* Purchase Price */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Purchase Price
-                      </label>
-                      <input
-                        type="number"
-                        value={editFormData.purchase_price || 0}
-                        onChange={(e) =>
-                          setEditFormData({
-                            ...editFormData,
-                            purchase_price: parseFloat(e.target.value),
-                          })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* Purchase Date */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Purchase Date
-                      </label>
-                      <input
-                        type="date"
-                        value={editFormData.purchase_date || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, purchase_date: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        required
-                      />
-                    </div>
-                    {/* Car Type */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Car Type
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.car_type || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, car_type: e.target.value })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      />
-                    </div>
-                    {/* Fuel Type */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Fuel Type
-                      </label>
-                      <select
-                        value={editFormData.fuel_type || "petrol"}
-                        onChange={(e) =>
-                          setEditFormData({
-                            ...editFormData,
-                            fuel_type: e.target.value as CarFormData["fuel_type"],
-                          })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      >
-                        <option value="petrol">Petrol</option>
-                        <option value="diesel">Diesel</option>
-                        <option value="electric">Electric</option>
-                        <option value="hybrid">Hybrid</option>
-                      </select>
-                    </div>
-                    {/* Transmission */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Transmission
-                      </label>
-                      <select
-                        value={editFormData.transmission || "automatic"}
-                        onChange={(e) =>
-                          setEditFormData({
-                            ...editFormData,
-                            transmission: e.target.value as CarFormData["transmission"],
-                          })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      >
-                        <option value="automatic">Automatic</option>
-                        <option value="manual">Manual</option>
-                      </select>
-                    </div>
-                    {/* Seats */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Seats
-                      </label>
-                      <input
-                        type="number"
-                        value={editFormData.seats || 5}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, seats: parseInt(e.target.value) })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        min="1"
-                        required
-                      />
-                    </div>
-                    {/* Mileage */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Mileage (km)
-                      </label>
-                      <input
-                        type="number"
-                        value={editFormData.mileage || 0}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, mileage: parseInt(e.target.value) })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                        min="0"
-                        required
-                      />
-                    </div>
-                    {/* Features (simplified: comma separated) */}
-                    <div className="sm:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Features (comma separated)
-                      </label>
-                      <input
-                        type="text"
-                        value={editFormData.features?.join(", ") || ""}
-                        onChange={(e) =>
-                          setEditFormData({
-                            ...editFormData,
-                            features: e.target.value.split(",").map((f) => f.trim()),
-                          })
-                        }
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      />
-                    </div>
-                    {/* Description */}
-                    <div className="sm:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Description
-                      </label>
-                      <textarea
-                        value={editFormData.description || ""}
-                        onChange={(e) =>
-                          setEditFormData({ ...editFormData, description: e.target.value })
-                        }
-                        rows={3}
-                        className="mt-1 block w-full border border-gray-300 dark:border-gray-600 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-700 dark:text-white"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Existing Images */}
-                  {/* {selectedCar.images && selectedCar.images.length > 0 && (
-                    <div className="mt-4">
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                        Existing Images
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        {selectedCar.images.map((url, idx) => (
-                          <img
-                            key={idx}
-                            src={url}
-                            alt={`Car ${idx}`}
-                            className="w-20 h-20 object-cover rounded border border-gray-200"
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )} */}
-
-                  {/* Existing Images with delete option */}
-                  {imagesToKeep.length > 0 && (
-                    <div className="mt-4">
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                        Current Images (click ✕ to remove)
-                      </label>
-                      <div className="flex flex-wrap gap-3">
-                        {imagesToKeep.map((url, idx) => (
-                          <div key={idx} className="relative group">
-                            <img
-                              src={url}
-                              alt={`Car ${idx}`}
-                              className="w-24 h-24 object-cover rounded-lg border border-gray-200 dark:border-gray-700"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setImagesToKeep(prev => prev.filter((_, i) => i !== idx))}
-                              className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* New Images Preview */}
-                  {newImagePreviews.length > 0 && (
-                    <div className="mt-4">
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                        New Images to Upload
-                      </label>
-                      <div className="flex flex-wrap gap-3">
-                        {newImagePreviews.map((preview, idx) => (
-                          <div key={idx} className="relative">
-                            <img
-                              src={preview}
-                              alt={`New ${idx}`}
-                              className="w-24 h-24 object-cover rounded-lg border border-gray-200 dark:border-gray-700"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setNewImages(prev => prev.filter((_, i) => i !== idx));
-                                setNewImagePreviews(prev => prev.filter((_, i) => i !== idx));
-                              }}
-                              className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* New Images Upload */}
-                  <div className="mt-4">
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Add New Images
-                    </label>
-                    <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 dark:border-gray-600 border-dashed rounded-md">
-                      <div className="space-y-1 text-center">
-                        <Upload className="mx-auto h-12 w-12 text-gray-400" />
-                        <div className="flex text-sm text-gray-600 dark:text-gray-400">
-                          <label
-                            htmlFor="file-upload"
-                            className="relative cursor-pointer bg-white dark:bg-gray-800 rounded-md font-medium text-blue-600 hover:text-blue-500 focus-within:outline-none focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-blue-500"
-                          >
-                            <span>Upload files</span>
-                            <input
-                              id="file-upload"
-                              type="file"
-                              multiple
-                              accept="image/*"
-                              className="sr-only"
-                              onChange={handleFileChange}
-                            />
-                          </label>
-                          <p className="pl-1">or drag and drop</p>
-                        </div>
-                        <p className="text-xs text-gray-500">PNG, JPG, GIF up to 10MB</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-gray-50 dark:bg-gray-700 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
-                  <button
-                    type="submit"
-                    className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-600 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:ml-3 sm:w-auto sm:text-sm"
-                  >
-                    Save Changes
-                  </button>
+          <div>
+            <p className="label">Photos</p>
+            <div className="flex flex-wrap gap-3">
+              {imagesToKeep.map((url) => (
+                <div key={url} className="group relative size-24 overflow-hidden rounded-lg border border-border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={url} alt="" className="h-full w-full object-cover" />
                   <button
                     type="button"
-                    onClick={closeModals}
-                    className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 shadow-sm px-4 py-2 bg-white dark:bg-gray-800 text-base font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:mt-0 sm:ml-3 sm:w-auto sm:text-sm"
+                    onClick={() => setImagesToKeep((list) => list.filter((u) => u !== url))}
+                    className="absolute top-1 right-1 rounded-full bg-slate-950/70 p-1 text-white"
+                    aria-label="Remove photo"
                   >
-                    Cancel
+                    <X className="size-3.5" />
                   </button>
                 </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Modal */}
-      {isDeleteModalOpen && selectedCar && (
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:block sm:p-0">
-            <div className=" inset-0 transition-opacity" aria-hidden="true">
-              <div className="inset-0 bg-gray-500 dark:bg-gray-900 opacity-75"></div>
-            </div>
-            <span className="hidden sm:inline-block sm:align-middle sm:h-screen" aria-hidden="true">
-              &#8203;
-            </span>
-            <div className="inline-block align-bottom bg-white dark:bg-gray-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full">
-              <div className="bg-white dark:bg-gray-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
-                <div className="sm:flex sm:items-start">
-                  <div className="mx-auto shrink-0 flex items-center justify-center h-12 w-12 rounded-full bg-red-100 dark:bg-red-900/20 sm:mx-0 sm:h-10 sm:w-10">
-                    <AlertTriangle className="h-6 w-6 text-red-600 dark:text-red-400" />
-                  </div>
-                  <div className="mt-3 text-center sm:mt-0 sm:ml-4 sm:text-left">
-                    <h3 className="text-lg leading-6 font-medium text-gray-900 dark:text-white">
-                      Delete Car
-                    </h3>
-                    <div className="mt-2">
-                      <p className="text-sm text-gray-500 dark:text-gray-400">
-                        Are you sure you want to delete{" "}
-                        <span className="font-semibold">
-                          {selectedCar.make} {selectedCar.model} ({selectedCar.license_plate})
-                        </span>
-                        ? This action cannot be undone and the following data will be permanently lost:
-                      </p>
-                      {detailedCar ? (
-                        <ul className="mt-4 space-y-2 text-sm text-gray-600 dark:text-gray-300">
-                          <li className="flex justify-between">
-                            <span>Maintenance records:</span>
-                            <span className="font-medium">{detailedCar.maintenanceRecords?.length || 0}</span>
-                          </li>
-                          <li className="flex justify-between">
-                            <span>Insurance policies:</span>
-                            <span className="font-medium">{detailedCar.insurancePolicies?.length || 0}</span>
-                          </li>
-                          <li className="flex justify-between">
-                            <span>Bookings:</span>
-                            <span className="font-medium">{detailedCar.bookings?.length || 0}</span>
-                          </li>
-                          <li className="flex justify-between">
-                            <span>Timeline events:</span>
-                            <span className="font-medium">{detailedCar.timelineEvents?.length || 0}</span>
-                          </li>
-                        </ul>
-                      ) : (
-                        <p className="mt-2 text-sm text-gray-500">Loading associated data...</p>
-                      )}
-                    </div>
-                  </div>
+              ))}
+              {previews.map((url, i) => (
+                <div key={url} className="relative size-24 overflow-hidden rounded-lg border-2 border-dashed border-primary/50">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={url} alt="" className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewImages((l) => l.filter((_, j) => j !== i));
+                      setPreviews((l) => l.filter((_, j) => j !== i));
+                    }}
+                    className="absolute top-1 right-1 rounded-full bg-slate-950/70 p-1 text-white"
+                    aria-label="Remove new photo"
+                  >
+                    <X className="size-3.5" />
+                  </button>
                 </div>
-              </div>
-              <div className="bg-gray-50 dark:bg-gray-700 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
-                <button
-                  type="button"
-                  onClick={handleDeleteConfirm}
-                  disabled={deleting}
-                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:ml-3 sm:w-auto sm:text-sm disabled:opacity-50"
-                >
-                  {deleting ? "Deleting..." : "Delete"}
-                </button>
-                <button
-                  type="button"
-                  onClick={closeModals}
-                  className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 dark:border-gray-600 shadow-sm px-4 py-2 bg-white dark:bg-gray-800 text-base font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 sm:mt-0 sm:w-auto sm:text-sm"
-                >
-                  Cancel
-                </button>
-              </div>
+              ))}
+              <label className="flex size-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-border-strong text-xs text-muted hover:border-primary hover:text-primary-text">
+                <Upload className="size-5" />
+                Add photos
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    setNewImages((l) => [...l, ...files]);
+                    setPreviews((l) => [...l, ...files.map((f) => URL.createObjectURL(f))]);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
             </div>
           </div>
-        </div>
-      )}
+        </form>
+      </Modal>
+
+      {/* Delete */}
+      <ConfirmDialog
+        open={!!deleting}
+        onClose={() => !deleteBusy && setDeleting(null)}
+        onConfirm={confirmDelete}
+        busy={deleteBusy}
+        title={deleting ? `Delete ${deleting.make} ${deleting.model}?` : ""}
+        confirmLabel="Delete permanently"
+        message={
+          <>
+            <span className="font-mono">{deleting?.license_plate}</span> and its history will be removed. This can&apos;t be undone.
+            Consider marking the car as retired instead.
+          </>
+        }
+      >
+        <dl className="mt-3 divide-y divide-border rounded-lg border border-border text-sm">
+          {[
+            ["Bookings", "bookings"],
+            ["Maintenance records", "maintenance_records"],
+            ["Insurance policies", "insurance_policies"],
+            ["Timeline events", "timeline_events"],
+          ].map(([label, key]) => (
+            <div key={key} className="flex justify-between px-3 py-2">
+              <dt className="text-muted">{label}</dt>
+              <dd className="tabular font-medium text-foreground">
+                {detailCounts ? (detailCounts[key]?.length ?? 0) : "…"}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </ConfirmDialog>
     </div>
   );
 }

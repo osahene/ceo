@@ -1,7 +1,7 @@
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
 import { RootState } from "../store";
 import apiService from "@/app/utils/APIPaths";
-import { Booking, DashboardMetrics, BookingTrends, PaginatedResponse } from "../types/bookings";
+import { Booking, DashboardMetrics, BookingTrends } from "../types/bookings";
 
 interface BookingsState {
   bookings: Booking[];
@@ -52,7 +52,7 @@ const initialState: BookingsState = {
     },
     vehicleType: 'all',
     minAmount: 0,
-    maxAmount: 10000,
+    maxAmount: Number.MAX_SAFE_INTEGER, // no hidden cap on booking value
   },
   searchTerm: '',
   pagination: {
@@ -100,6 +100,7 @@ export const fetchBookings = createAsyncThunk(
     status?: string;
     start_date?: string;
     end_date?: string;
+    search?: string;
   }, { rejectWithValue }) => {
     try {
       const response = await apiService.fetchBookings(params);
@@ -122,100 +123,11 @@ export const fetchBookingById = createAsyncThunk(
   }
 );
 
-export const createBooking = createAsyncThunk(
-  "bookings/createBooking",
-  async (data: any, { rejectWithValue }) => {
-    try {
-      const response = await apiService.createBooking(data);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const updateBooking = createAsyncThunk(
-  "bookings/updateBooking",
-  async ({ id, data }: { id: string; data: any }, { rejectWithValue }) => {
-    try {
-      const response = await apiService.updateBooking(id, data);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const deleteBooking = createAsyncThunk(
-  "bookings/deleteBooking",
-  async (id: string, { rejectWithValue }) => {
-    try {
-      await apiService.deleteBooking(id);
-      return id;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const cancelBooking = createAsyncThunk(
-  "bookings/cancelBooking",
-  async ({ id, reason, refund_amount }: { 
-    id: string; 
-    reason: string; 
-    refund_amount?: number 
-  }, { rejectWithValue }) => {
-    try {
-      const response = await apiService.cancelBooking(id, { reason, refund_amount });
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const markBookingReturned = createAsyncThunk(
-  "bookings/markBookingReturned",
-  async ({ 
-    id, 
-    actual_return_time, 
-    return_mileage 
-  }: { 
-    id: string; 
-    actual_return_time?: string; 
-    return_mileage?: number 
-  }, { rejectWithValue }) => {
-    try {
-      const response = await apiService.markBookingReturned(id, { 
-        actual_return_time, 
-        return_mileage 
-      });
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
-export const checkAvailability = createAsyncThunk(
-  "bookings/checkAvailability",
-  async ({ 
-    car_id, 
-    start_date, 
-    end_date 
-  }: { 
-    car_id: number; 
-    start_date: string; 
-    end_date: string 
-  }, { rejectWithValue }) => {
-    try {
-      const response = await apiService.checkAvailability({ car_id, start_date, end_date });
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 
 const bookingsSlice = createSlice({
   name: 'bookings',
@@ -315,81 +227,9 @@ const bookingsSlice = createSlice({
       state.error = action.payload as string;
     });
 
-    // Create Booking
-    builder.addCase(createBooking.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(createBooking.fulfilled, (state, action) => {
-      state.loading = false;
-      state.bookings.unshift(action.payload);
-      // Update metrics
-      state.dashboardMetrics.total_bookings += 1;
-      state.dashboardMetrics.revenue += action.payload.total_amount;
-    });
-    builder.addCase(createBooking.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload as string;
-    });
 
-    // Update Booking
-    builder.addCase(updateBooking.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(updateBooking.fulfilled, (state, action) => {
-      state.loading = false;
-      const index = state.bookings.findIndex(b => b.id === action.payload.id);
-      if (index !== -1) {
-        state.bookings[index] = action.payload;
-      }
-      if (state.selectedBooking?.id === action.payload.id) {
-        state.selectedBooking = action.payload;
-      }
-    });
-    builder.addCase(updateBooking.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload as string;
-    });
 
-    // Delete Booking
-    builder.addCase(deleteBooking.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(deleteBooking.fulfilled, (state, action) => {
-      state.loading = false;
-      state.bookings = state.bookings.filter(booking => booking.id !== action.payload);
-      if (state.selectedBooking?.id === action.payload) {
-        state.selectedBooking = null;
-      }
-      state.dashboardMetrics.total_bookings -= 1;
-    });
-    builder.addCase(deleteBooking.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload as string;
-    });
 
-    // Cancel Booking
-    builder.addCase(cancelBooking.pending, (state) => {
-      state.loading = true;
-      state.error = null;
-    });
-    builder.addCase(cancelBooking.fulfilled, (state, action) => {
-      state.loading = false;
-      const index = state.bookings.findIndex(b => b.id === action.meta.arg.id);
-      if (index !== -1) {
-        state.bookings[index] = { ...state.bookings[index], ...action.payload };
-      }
-      if (state.selectedBooking?.id === action.meta.arg.id) {
-        state.selectedBooking = { ...state.selectedBooking, ...action.payload };
-      }
-      state.dashboardMetrics.cancelled += 1;
-    });
-    builder.addCase(cancelBooking.rejected, (state, action) => {
-      state.loading = false;
-      state.error = action.payload as string;
-    });
   },
 });
 

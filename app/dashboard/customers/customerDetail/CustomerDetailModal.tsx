@@ -1,573 +1,256 @@
-import React, { useEffect, useState } from "react";
-import { useDispatch, useSelector } from "react-redux";
-import { AppDispatch, RootState } from "@/app/lib/store/store";
-import { clearCustomerBookings, fetchCustomerById } from "@/app/lib/store/slices/customersSlice";
-import {
-  X,
-  Calendar,
-  Car,
-  ReceiptCentIcon,
-  Shield,
-  User,
-  Phone,
-  Mail,
-  MapPin,
-  Award,
-  TrendingUp,
-  FileText,
-  CheckCircle,
-  XCircle,
-  Clock,
-} from "lucide-react";
+"use client";
 
-interface CustomerDetailModalProps {
-  customerId: string;
-  isOpen: boolean;
-  onClose: () => void;
+import { useEffect, useState } from "react";
+import { useDispatch, useSelector } from "react-redux";
+import { CalendarDays, Check, Mail, MapPin, Phone, ShieldCheck, X } from "lucide-react";
+import Modal from "@/app/components/ui/Modal";
+import EmptyState from "@/app/components/ui/EmptyState";
+import { Badge, StatusBadge } from "@/app/components/ui/Badge";
+import { Avatar, DetailRow, Segmented, Skeleton } from "@/app/components/ui/Controls";
+import type { AppDispatch, RootState } from "@/app/lib/store/store";
+import { clearCustomerBookings, fetchCustomerById } from "@/app/lib/store/slices/customersSlice";
+import { formatDate, formatMoney, titleCase } from "@/app/lib/format";
+
+type Tab = "bookings" | "guarantors" | "profile";
+
+function Pref({ label, on }: { label: string; on?: boolean }) {
+  return (
+    <div className="flex items-center justify-between py-2.5 text-sm">
+      <span className="text-muted">{label}</span>
+      {on ? <Check className="size-4 text-success-text" aria-label="Yes" /> : <X className="size-4 text-muted" aria-label="No" />}
+    </div>
+  );
 }
 
-const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
+export default function CustomerDetailModal({
   customerId,
   isOpen,
   onClose,
-}) => {
+}: {
+  customerId: string;
+  isOpen: boolean;
+  onClose: () => void;
+}) {
   const dispatch = useDispatch<AppDispatch>();
-  const { customerBookings, loading } = useSelector((state: RootState) => state.customers);
-  const selectedCustomer = useSelector((state: RootState) => state.customers.selectedCustomer);
-  const [activeTab, setActiveTab] = useState("bookings");
-  
+  const { customerBookings, loading } = useSelector((s: RootState) => s.customers);
+  const customer = useSelector((s: RootState) => s.customers.selectedCustomer);
+  const [tab, setTab] = useState<Tab>("bookings");
 
   useEffect(() => {
-    if (isOpen && (!selectedCustomer || selectedCustomer.id !== customerId)) {
-      dispatch(fetchCustomerById(customerId));
-    }
-  }, [isOpen, customerId, selectedCustomer, dispatch]);
+    if (isOpen && customer?.id !== customerId) dispatch(fetchCustomerById(customerId));
+  }, [isOpen, customerId, customer?.id, dispatch]);
 
   useEffect(() => {
-    if (!isOpen) {
-      dispatch(clearCustomerBookings());
-    }
+    if (!isOpen) dispatch(clearCustomerBookings());
   }, [isOpen, dispatch]);
 
-  if (!isOpen || !selectedCustomer) return null;
-
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case "completed":
-        return "bg-green-100 text-green-800";
-      case "active":
-        return "bg-blue-100 text-blue-800";
-      case "confirmed":
-        return "bg-yellow-100 text-yellow-800";
-      case "cancelled":
-        return "bg-red-100 text-red-800";
-      default:
-        return "bg-gray-100 text-gray-800";
-    }
-  };
-
-  const getPaymentStatusColor = (status: string) => {
-    switch (status) {
-      case "paid":
-        return "bg-green-100 text-green-800";
-      case "pending":
-        return "bg-yellow-100 text-yellow-800";
-      case "partially_paid":
-        return "bg-blue-100 text-blue-800";
-      case "failed":
-        return "bg-red-100 text-red-800";
-      default:
-        return "bg-gray-100 text-gray-800";
-    }
-  };
-
-  const getLoyaltyIcon = (tier: string) => {
-    switch (tier) {
-      case "diamond":
-        return <Award className="w-5 h-5 text-purple-500" />;
-      case "platinum":
-        return <Award className="w-5 h-5 text-blue-500" />;
-      case "gold":
-        return <Award className="w-5 h-5 text-yellow-500" />;
-      case "silver":
-        return <Award className="w-5 h-5 text-gray-400" />;
-      case "bronze":
-        return <Award className="w-5 h-5 text-orange-700" />;
-      default:
-        return <Award className="w-5 h-5 text-gray-400" />;
-    }
-  };
+  const ready = customer && customer.id === customerId;
+  const licenceExpired = customer?.driver_license_expiry_date && new Date(customer.driver_license_expiry_date) < new Date();
+  const avg = customer && customer.total_bookings > 0 ? Number(customer.total_spent) / customer.total_bookings : 0;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
-        {/* Background overlay */}
-        <div
-          className="inset-0 bg-opacity-75 transition-opacity"
-        ></div>
-
-        {/* Modal panel */}
-        <div className="inline-block align-bottom rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-6xl sm:w-full bg-white dark:bg-gray-800">
-          {/* Header */}
-          <div className="bg-white px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-4">
-                <div className="w-12 h-12 bg-linear-to-r from-blue-500 to-indigo-500 rounded-full flex items-center justify-center text-white font-semibold text-lg">
-                  {selectedCustomer.first_name.charAt(0)}
-                  {selectedCustomer.last_name.charAt(0)}
-                </div>
-                <div>
-                  <h3 className="text-xl font-bold text-gray-800 dark:text-white">
-                    {selectedCustomer.full_name}
-                  </h3>
-                  <p className="text-gray-600 dark:text-gray-400">
-                    Customer since {new Date(selectedCustomer.created_at).toLocaleDateString()}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center space-x-3">
-                <div className="flex items-center">
-                  {getLoyaltyIcon(selectedCustomer.loyalty_tier)}
-                  <span className="ml-2 font-medium">
-                    {selectedCustomer.loyalty_tier_display}
-                  </span>
-                </div>
-                <button
-                  onClick={onClose}
-                  className="p-2 hover:bg-red-800 dark:hover:bg-red-700 rounded-full"
-                >
-                  <X className="w-5 h-5 text-gray-500" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Tabs */}
-          <div className="border-b border-gray-200 dark:border-gray-700">
-            <nav className="flex px-6">
-              {["bookings", "guarantors", "details"].map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setActiveTab(tab)}
-                  className={`
-                    py-3 px-4 font-medium text-sm transition-colors border-b-2
-                    ${activeTab === tab
-                      ? "border-blue-500 text-blue-600 dark:text-blue-400"
-                      : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-                    }
-                  `}
-                >
-                  {tab.charAt(0).toUpperCase() + tab.slice(1)}
-                </button>
-              ))}
-            </nav>
-          </div>
-
-          {/* Content */}
-          <div className="px-6 py-4 max-h-[60vh] overflow-y-auto">
-            {/* Bookings Tab */}
-            {activeTab === "bookings" && (
-              <div>
-                <div className="mb-6 grid grid-cols-1 md:grid-cols-4 gap-4">
-                  <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg p-4">
-                    <div className="flex items-center">
-                      <Calendar className="w-5 h-5 text-blue-500 mr-2" />
-                      <span className="text-gray-600 dark:text-gray-400">Total Bookings</span>
-                    </div>
-                    <p className="text-2xl font-bold text-gray-800 dark:text-white mt-2">
-                      {selectedCustomer.total_bookings}
-                    </p>
-                  </div>
-                  <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-4">
-                    <div className="flex items-center">
-                      <ReceiptCentIcon className="w-5 h-5 text-green-500 mr-2" />
-                      <span className="text-gray-600 dark:text-gray-400">Total Spent</span>
-                    </div>
-                    <p className="text-2xl font-bold text-gray-800 dark:text-white mt-2">
-                      ¢{selectedCustomer.total_spent.toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-yellow-50 dark:bg-yellow-900/20 rounded-lg p-4">
-                    <div className="flex items-center">
-                      <TrendingUp className="w-5 h-5 text-yellow-500 mr-2" />
-                      <span className="text-gray-600 dark:text-gray-400">Avg. Booking</span>
-                    </div>
-                    <p className="text-2xl font-bold text-gray-800 dark:text-white mt-2">
-                      ¢{selectedCustomer.total_bookings > 0
-                        ? (selectedCustomer.total_spent / selectedCustomer.total_bookings).toFixed(2)
-                        : '0.00'}
-                    </p>
-                  </div>
-                  <div className="bg-purple-50 dark:bg-purple-900/20 rounded-lg p-4">
-                    <div className="flex items-center">
-                      <Clock className="w-5 h-5 text-purple-500 mr-2" />
-                      <span className="text-gray-600 dark:text-gray-400">Last Booking</span>
-                    </div>
-                    <p className="text-lg font-bold text-gray-800 dark:text-white mt-2">
-                      {selectedCustomer.last_booking
-                        ? new Date(selectedCustomer.last_booking).toLocaleDateString()
-                        : 'Never'}
-                    </p>
-                  </div>
-                </div>
-
-                {loading ? (
-                  <div className="text-center py-8">
-                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-                    <p className="mt-2 text-gray-600">Loading bookings...</p>
-                  </div>
-                ) : customerBookings.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full">
-                      <thead>
-                        <tr className="border-b border-gray-200 dark:border-gray-700">
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Booking ID
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Dates
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Vehicle
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Amount
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Payment
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Status
-                          </th>
-                          <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                            Guarantor
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {customerBookings.map((booking) => (
-                          <tr
-                            key={booking.id}
-                            className="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50"
-                          >
-                            <td className="py-3 px-4">
-                              <div className="text-sm font-mono text-gray-600 dark:text-gray-300">
-                                {booking.id.slice(0, 8)}...
-                              </div>
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="text-sm">
-                                <div className="font-medium">
-                                  {new Date(booking.start_date).toLocaleDateString()}
-                                </div>
-                                <div className="text-gray-500">
-                                  to {new Date(booking.end_date).toLocaleDateString()}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4">
-                              {booking.car_details ? (
-                                <div className="flex items-center">
-                                  <Car className="w-4 h-4 text-gray-400 mr-2" />
-                                  <span className="font-medium">
-                                    {booking.car_details.make} {booking.car_details.model}
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-gray-500">Unknown</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 font-medium">
-                              ¢{booking.total_amount?.toLocaleString()}
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="flex flex-col space-y-1">
-                                <span className={`px-2 py-1 rounded-full text-xs font-medium ${getPaymentStatusColor(booking.payment_status)}`}>
-                                  {booking.payment_status_display}
-                                </span>
-                                <span className="text-xs text-gray-500">
-                                  {booking.payment_method_display}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className={`px-2 py-1 rounded-full text-xs font-medium ${getStatusColor(booking.status)}`}>
-                                {booking.status_display}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <div className="group relative">
-                                <button className="text-blue-600 hover:text-blue-800 text-sm">
-                                  {booking.guarantor_name}
-                                </button>
-                                {/* Guarantor Tooltip */}
-                                <div className="hidden group-hover:block absolute z-10 w-64 p-3 bg-white dark:bg-gray-700 rounded-lg shadow-lg border border-gray-200 dark:border-gray-600">
-                                  <div className="space-y-2">
-                                    <div className="flex items-center">
-                                      <User className="w-4 h-4 text-gray-400 mr-2" />
-                                      <span className="font-medium">{booking.guarantor_name}</span>
-                                    </div>
-                                    <div className="flex items-center">
-                                      <Phone className="w-4 h-4 text-gray-400 mr-2" />
-                                      <span className="text-sm">Phone: {booking.guarantor_name === "No guarantor" ? "N/A" : "Contact customer"}</span>
-                                    </div>
-                                    <div className="flex items-center">
-                                      <Shield className="w-4 h-4 text-gray-400 mr-2" />
-                                      <span className="text-sm">Relationship: {booking.guarantor_name === "No guarantor" ? "N/A" : "Not specified"}</span>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="text-center py-8">
-                    <Calendar className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-                    <h4 className="text-lg font-medium text-gray-800 dark:text-white mb-2">
-                      No Bookings Found
-                    </h4>
-                    <p className="text-gray-600 dark:text-gray-400">
-                      This customer hasn't made any bookings yet.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Guarantors Tab */}
-            {activeTab === "guarantors" && (
-              <div>
-                {selectedCustomer.guarantors && Array.isArray(selectedCustomer.guarantors) && selectedCustomer.guarantors.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {selectedCustomer.guarantors.map((guarantor) => (
-                      <div
-                        key={guarantor.id}
-                        className="border border-gray-200 dark:border-gray-700 rounded-lg p-6"
-                      >
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center">
-                            <div className="w-10 h-10 bg-blue-100 dark:bg-blue-900 rounded-full flex items-center justify-center">
-                              <User className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                            </div>
-                            <div className="ml-3">
-                              <h4 className="font-bold text-gray-800 dark:text-white">
-                                {guarantor.full_name}
-                              </h4>
-                              <p className="text-sm text-gray-600 dark:text-gray-400">
-                                {guarantor.relationship || "Guarantor"}
-                              </p>
-                            </div>
-                          </div>
-                          <Shield className="w-5 h-5 text-green-500" />
-                        </div>
-                        <div className="space-y-3">
-                          <div className="flex items-center">
-                            <Mail className="w-4 h-4 text-gray-400 mr-3" />
-                            <span className="text-gray-700 dark:text-gray-300">
-                              {guarantor.email || "No email"}
-                            </span>
-                          </div>
-                          <div className="flex items-center">
-                            <Phone className="w-4 h-4 text-gray-400 mr-3" />
-                            <span className="text-gray-700 dark:text-gray-300">
-                              {guarantor.phone}
-                            </span>
-                          </div>
-                          <div className="flex items-center">
-                            <FileText className="w-4 h-4 text-gray-400 mr-3" />
-                            <span className="text-gray-700 dark:text-gray-300">
-                              Ghana Card: {guarantor.ghana_card_id || "Not provided"}
-                            </span>
-                          </div>
-                          <div className="flex items-center">
-                            <MapPin className="w-4 h-4 text-gray-400 mr-3" />
-                            <span className="text-gray-700 dark:text-gray-300">
-                              {guarantor.address_city}, {guarantor.address_region}
-                            </span>
-                          </div>
-                          {guarantor.occupation && (
-                            <div className="flex items-center">
-                              <User className="w-4 h-4 text-gray-400 mr-3" />
-                              <span className="text-gray-700 dark:text-gray-300">
-                                {guarantor.occupation}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-center py-8">
-                    <Shield className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-                    <h4 className="text-lg font-medium text-gray-800 dark:text-white mb-2">
-                      No Guarantors Found
-                    </h4>
-                    <p className="text-gray-600 dark:text-gray-400">
-                      This customer hasn't added any guarantors yet.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Details Tab */}
-            {activeTab === "details" && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-6">
-                  <div>
-                    <h4 className="text-lg font-semibold text-gray-800 dark:text-white mb-4">
-                      Personal Information
-                    </h4>
-                    <div className="space-y-3">
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Full Name</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.full_name}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Email</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.email}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Phone</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.phone}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Ghana Card ID</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.ghana_card_id || "Not provided"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <h4 className="text-lg font-semibold text-gray-800 dark:text-white mb-4">
-                      Driver Information
-                    </h4>
-                    <div className="space-y-3">
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">License ID</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.driver_license_id || "Not provided"}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">License Class</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.driver_license_class || "Not provided"}
-                        </span>
-                      </div>
-                      {selectedCustomer.driver_license_expiry_date && (
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">License Expiry</span>
-                          <span className={`font-medium ${new Date(selectedCustomer.driver_license_expiry_date) < new Date()
-                            ? "text-red-600"
-                            : "text-green-600"
-                            }`}>
-                            {new Date(selectedCustomer.driver_license_expiry_date).toLocaleDateString()}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-6">
-                  <div>
-                    <h4 className="text-lg font-semibold text-gray-800 dark:text-white mb-4">
-                      Address & Preferences
-                    </h4>
-                    <div className="space-y-3">
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Occupation</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.occupation || "Not specified"}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Location</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.address_city}, {selectedCustomer.address_region}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">GPS Address</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.gps_address || "Not provided"}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Preferred Vehicle</span>
-                        <span className="font-medium text-gray-800 dark:text-white">
-                          {selectedCustomer.preferred_vehicle_type || "Not specified"}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <h4 className="text-lg font-semibold text-gray-800 dark:text-white mb-4">
-                      Communication Preferences
-                    </h4>
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Email Notifications</span>
-                        {selectedCustomer.communication_preferences?.email ? (
-                          <CheckCircle className="w-5 h-5 text-green-500" />
-                        ) : (
-                          <XCircle className="w-5 h-5 text-red-500" />
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">SMS Notifications</span>
-                        {selectedCustomer.communication_preferences?.sms ? (
-                          <CheckCircle className="w-5 h-5 text-green-500" />
-                        ) : (
-                          <XCircle className="w-5 h-5 text-red-500" />
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-gray-600 dark:text-gray-400">Phone Calls</span>
-                        {selectedCustomer.communication_preferences?.phone ? (
-                          <CheckCircle className="w-5 h-5 text-green-500" />
-                        ) : (
-                          <XCircle className="w-5 h-5 text-red-500" />
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Footer */}
-          <div className="bg-gray-50 dark:bg-gray-700 px-6 py-4 border-t border-gray-200 dark:border-gray-600">
-            <div className="flex justify-end space-x-3">
-              <button
-                onClick={onClose}
-                className="px-4 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-600 transition"
-              >
-                Close
-              </button>
-              
-            </div>
-          </div>
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      size="xl"
+      title={
+        ready ? (
+          <span className="flex items-center gap-3">
+            <Avatar name={customer.full_name} />
+            <span>
+              <span className="block">{customer.full_name}</span>
+              <span className="block text-xs font-normal text-muted">Customer since {formatDate(customer.created_at)}</span>
+            </span>
+          </span>
+        ) : (
+          "Customer"
+        )
+      }
+      footer={
+        <>
+          {ready && customer.phone && (
+            <a href={`tel:${customer.phone}`} className="btn btn-secondary">
+              <Phone className="size-4" /> Call
+            </a>
+          )}
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            Done
+          </button>
+        </>
+      }
+    >
+      {!ready ? (
+        <div className="space-y-3">
+          <Skeleton className="h-20" />
+          <Skeleton className="h-48" />
         </div>
-      </div>
-    </div>
-  );
-};
+      ) : (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3 rounded-xl bg-surface-muted p-4 sm:grid-cols-4">
+            {[
+              ["Bookings", String(customer.total_bookings)],
+              ["Total spent", formatMoney(customer.total_spent)],
+              ["Avg. booking", formatMoney(avg)],
+              ["Last booking", customer.last_booking ? formatDate(customer.last_booking) : "Never"],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <p className="text-xs text-muted">{label}</p>
+                <p className="tabular mt-0.5 font-semibold text-foreground">{value}</p>
+              </div>
+            ))}
+          </div>
 
-export default CustomerDetailModal;
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Segmented
+              label="Customer sections"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: "bookings", label: "Bookings", count: customerBookings.length },
+                { value: "guarantors", label: "Guarantors", count: customer.guarantors?.length ?? 0 },
+                { value: "profile", label: "Profile" },
+              ]}
+            />
+            <div className="flex items-center gap-2">
+              <StatusBadge status={customer.status} label={customer.status_display} />
+              {customer.loyalty_tier && <Badge tone="info">{customer.loyalty_tier_display || titleCase(customer.loyalty_tier)}</Badge>}
+            </div>
+          </div>
+
+          {tab === "bookings" &&
+            (loading && !customerBookings.length ? (
+              <Skeleton className="h-40" />
+            ) : customerBookings.length ? (
+              <div className="overflow-x-auto rounded-xl border border-border">
+                <table className="table-base">
+                  <thead>
+                    <tr>
+                      <th>Vehicle</th>
+                      <th>Period</th>
+                      <th className="text-right">Amount</th>
+                      <th>Payment</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {customerBookings.map((b) => (
+                      <tr key={b.id}>
+                        <td>
+                          <p className="font-medium text-foreground">
+                            {b.car_details ? `${b.car_details.make} ${b.car_details.model}` : "—"}
+                          </p>
+                          <p className="font-mono text-xs text-muted">{b.car_details?.license_plate}</p>
+                        </td>
+                        <td className="whitespace-nowrap text-muted">
+                          {formatDate(b.start_date, { day: "numeric", month: "short" })} – {formatDate(b.end_date)}
+                        </td>
+                        <td className="tabular text-right">{formatMoney(b.total_amount)}</td>
+                        <td>
+                          <StatusBadge status={b.payment_status} label={b.payment_status_display} />
+                          <p className="mt-1 text-xs text-muted">{b.payment_method_display}</p>
+                        </td>
+                        <td>
+                          <StatusBadge status={b.status} label={b.status_display} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState compact icon={CalendarDays} title="No bookings yet" />
+            ))}
+
+          {tab === "guarantors" &&
+            (customer.guarantors?.length ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {customer.guarantors.map((g) => (
+                  <div key={g.id} className="rounded-xl border border-border p-4">
+                    <div className="flex items-center gap-3">
+                      <span className="flex size-9 items-center justify-center rounded-full bg-success-soft text-success-text">
+                        <ShieldCheck className="size-4" aria-hidden />
+                      </span>
+                      <div>
+                        <p className="font-medium text-foreground">{g.full_name}</p>
+                        <p className="text-xs text-muted">{titleCase(g.relationship) || "Guarantor"}</p>
+                      </div>
+                    </div>
+                    <ul className="mt-3 space-y-1.5 text-sm text-muted">
+                      {g.phone && (
+                        <li className="flex items-center gap-2">
+                          <Phone className="size-3.5" aria-hidden />
+                          <a href={`tel:${g.phone}`} className="hover:text-foreground">
+                            {g.phone}
+                          </a>
+                        </li>
+                      )}
+                      {g.email && (
+                        <li className="flex items-center gap-2">
+                          <Mail className="size-3.5" aria-hidden /> {g.email}
+                        </li>
+                      )}
+                      {(g.address_city || g.address_region) && (
+                        <li className="flex items-center gap-2">
+                          <MapPin className="size-3.5" aria-hidden />
+                          {[g.address_city, g.address_region].filter(Boolean).join(", ")}
+                        </li>
+                      )}
+                    </ul>
+                    <dl className="mt-3 divide-y divide-border border-t border-border">
+                      <DetailRow label="Ghana Card">{g.ghana_card_id || "—"}</DetailRow>
+                      {g.occupation && <DetailRow label="Occupation">{g.occupation}</DetailRow>}
+                    </dl>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <EmptyState compact icon={ShieldCheck} title="No guarantor on file" />
+            ))}
+
+          {tab === "profile" && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-border p-4">
+                <h3 className="text-sm font-semibold text-foreground">Identity & contact</h3>
+                <dl className="mt-1 divide-y divide-border">
+                  <DetailRow label="Phone">{customer.phone}</DetailRow>
+                  <DetailRow label="Email">{customer.email || "—"}</DetailRow>
+                  <DetailRow label="Ghana Card">{customer.ghana_card_id || "—"}</DetailRow>
+                  <DetailRow label="Occupation">{customer.occupation || "—"}</DetailRow>
+                  <DetailRow label="Location">{[customer.address_city, customer.address_region].filter(Boolean).join(", ") || "—"}</DetailRow>
+                  <DetailRow label="GPS address">{customer.gps_address || "—"}</DetailRow>
+                </dl>
+              </div>
+              <div className="space-y-4">
+                <div className="rounded-xl border border-border p-4">
+                  <h3 className="text-sm font-semibold text-foreground">Driver&apos;s licence</h3>
+                  <dl className="mt-1 divide-y divide-border">
+                    <DetailRow label="Number">{customer.driver_license_id || "—"}</DetailRow>
+                    <DetailRow label="Class">{customer.driver_license_class || "—"}</DetailRow>
+                    <DetailRow label="Expires">
+                      {customer.driver_license_expiry_date ? (
+                        <span className={licenceExpired ? "text-danger-text" : "text-success-text"}>
+                          {formatDate(customer.driver_license_expiry_date)}
+                          {licenceExpired && " (expired)"}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </DetailRow>
+                  </dl>
+                </div>
+                <div className="rounded-xl border border-border p-4">
+                  <h3 className="text-sm font-semibold text-foreground">Contact preferences</h3>
+                  <div className="divide-y divide-border">
+                    <Pref label="Email" on={customer.communication_preferences?.email} />
+                    <Pref label="SMS" on={customer.communication_preferences?.sms} />
+                    <Pref label="Phone calls" on={customer.communication_preferences?.phone} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}

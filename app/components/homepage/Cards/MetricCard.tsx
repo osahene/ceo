@@ -1,70 +1,57 @@
-"use client";
-
-import { useEffect, useRef } from "react";
-import { gsap } from "gsap";
-import { LuAArrowUp } from "react-icons/lu";
-import { IconType } from "react-icons";
+import type { ComponentType } from "react";
+import { Delta } from "../../ui/StatCard";
+import type { Tone } from "../../ui/Badge";
 
 export interface MetricCardProps {
   title: string;
   value: number | string;
-  change: string;
-  icon: IconType;
-  color: string;
+  /** e.g. "+12.5%" - leave empty to hide. */
+  change?: string;
+  icon: ComponentType<{ className?: string }>;
+  /** Legacy gradient class (e.g. "from-blue-500 to-cyan-500"); mapped to a calm tone. */
+  color?: string;
+  tone?: Tone;
+  hint?: string;
   delay?: number;
 }
 
-export default function MetricCard({
-  title,
-  value,
-  change,
-  icon: Icon,
-  color,
-  delay = 0,
-}: MetricCardProps) {
-  const cardRef = useRef<HTMLDivElement | null>(null);
+const iconTones: Record<Tone, string> = {
+  neutral: "bg-surface-muted text-muted",
+  primary: "bg-primary-soft text-primary-text",
+  success: "bg-success-soft text-success-text",
+  warning: "bg-warning-soft text-warning-text",
+  danger: "bg-danger-soft text-danger-text",
+  info: "bg-info-soft text-info-text",
+};
 
-  useEffect(() => {
-    if (!cardRef.current) return;
+function toneFromGradient(color = ""): Tone {
+  if (/green|emerald|teal/.test(color)) return "success";
+  if (/yellow|amber|orange/.test(color)) return "warning";
+  if (/red|rose/.test(color)) return "danger";
+  if (/purple|pink|violet|cyan|sky/.test(color)) return "info";
+  return "primary";
+}
 
-    gsap.fromTo(
-      cardRef.current,
-      { y: 40, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.8,
-        delay,
-        ease: "power3.out",
-      }
-    );
-  }, [delay]);
+export default function MetricCard({ title, value, change, icon: Icon, color, tone, hint }: MetricCardProps) {
+  const t = tone ?? toneFromGradient(color);
+  const parsed = change ? parseFloat(change.replace(/[^\d.-]/g, "")) : NaN;
+  const display = typeof value === "number" ? value.toLocaleString("en-GH") : value;
 
   return (
-    <div
-      ref={cardRef}
-      className="bg-white dark:bg-gray-800 rounded-xl p-4 shadow"
-    >
-      <div className="flex items-center justify-between mb-4">
-        <div className={`p-3 rounded-xl bg-linear-to-r ${color} shadow-md`}>
-          <Icon className="w-6 h-6 text-white" />
-        </div>
-
-        <span className="flex items-center text-sm font-semibold text-green-600">
-          <LuAArrowUp className="w-4 h-4 mr-1" />
-          {change}
+    <div className="card p-4 sm:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm font-medium text-muted">{title}</p>
+        <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${iconTones[t]}`}>
+          <Icon className="size-[18px]" aria-hidden />
         </span>
       </div>
-
-      <h3 className="text-2xl font-bold text-gray-800 dark:text-white mb-1">
-        {value}
-      </h3>
-
-      <p className="text-gray-600 dark:text-white text-sm">{title}</p>
-
-      <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-        <p className="text-xs text-gray-500 dark:text-gray-400"></p>
-      </div>
+      <p className="tabular mt-1 truncate text-2xl font-semibold tracking-tight text-foreground">{display}</p>
+      {(Number.isFinite(parsed) || hint) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+          {Number.isFinite(parsed) && <Delta value={parsed} />}
+          {hint && <span>{hint}</span>}
+        </div>
+      )}
     </div>
   );
 }

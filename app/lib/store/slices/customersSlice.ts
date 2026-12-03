@@ -1,4 +1,4 @@
-import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
+import { createSlice, createAsyncThunk, createSelector, PayloadAction } from "@reduxjs/toolkit";
 import { RootState } from "../store";
 import apiService from "@/app/utils/APIPaths";
 import { Customer, CustomerDetail, Booking } from "../types/customers";
@@ -38,10 +38,18 @@ const getErrorMessage = (error: any) => {
 // Async Thunks
 export const fetchCustomers = createAsyncThunk(
   "customers/fetchCustomers",
-  async (params: any, { rejectWithValue }) => {
+  async (params: Record<string, unknown> | undefined, { rejectWithValue }) => {
     try {
-      const response = await apiService.fetchCustomers(params);
-      return response.data.results || response.data; // Adjust based on actual API response structure
+      // The API pages results; load every page so totals and search cover all customers.
+      const all: unknown[] = [];
+      for (let page = 1; page <= 100; page++) {
+        const { data } = await apiService.fetchCustomers({ ...(params ?? {}), page });
+        if (Array.isArray(data)) return data;
+        if (!data.results) return data;
+        all.push(...data.results);
+        if (!data.next) break;
+      }
+      return all;
     } catch (error: any) {
       return rejectWithValue(getErrorMessage(error));
     }
@@ -174,14 +182,13 @@ export const selectCustomersError = (state: RootState) => state.customers.error;
 export const selectCustomersFilters = (state: RootState) => state.customers.filters;
 export const selectCustomersSearchTerm = (state: RootState) => state.customers.searchTerm;
 
-export const selectFilteredCustomers = (state: RootState) => {
-  const { customers, searchTerm, filters } = state.customers;
-
-  return customers.filter(customer => {
+export const selectFilteredCustomers = createSelector(
+  [(state: RootState) => state.customers.customers, (state: RootState) => state.customers.searchTerm, (state: RootState) => state.customers.filters],
+  (customers, searchTerm, filters) => customers.filter(customer => {
     // Search filter
     const matchesSearch = searchTerm === '' ||
       customer.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      customer.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (customer.email ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
       customer.phone.includes(searchTerm);
 
     // Status filter
@@ -194,7 +201,7 @@ export const selectFilteredCustomers = (state: RootState) => {
     const matchesMinBookings = customer.total_bookings >= filters.min_bookings;
 
     return matchesSearch && matchesStatus && matchesLoyaltyTier && matchesMinBookings;
-  });
-};
+  })
+);
 
 export default customersSlice.reducer;

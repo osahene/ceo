@@ -1,54 +1,62 @@
 "use client";
 
-import { useState, useEffect, use } from "react";
-import { useParams, useRouter } from "next/navigation";
-import CarDetailContent from "./CarDetailContent";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { useDispatch } from "react-redux";
+import { ArrowLeft } from "lucide-react";
+import CarDetailContent, { type CarDetail } from "./CarDetailContent";
 import { fetchCarById } from "@/app/lib/store/slices/carsSlice";
-import { RootState, AppDispatch } from "@/app/lib/store/store";
-import { useDispatch, useSelector } from "react-redux";
+import type { AppDispatch } from "@/app/lib/store/store";
+import { ErrorState } from "@/app/components/ui/EmptyState";
+import { Skeleton } from "@/app/components/ui/Controls";
+import { useOnDataSynced } from "@/app/lib/live";
 
 export default function CarDetailPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const params = useParams();
-  const router = useRouter();
-  const [car, setCar] = useState<any>(null);
-  const selectedCar = useSelector((state: RootState) => state.cars.selectedCar);
-  const [loading, setLoading] = useState(true);
+  const { id } = useParams<{ id: string }>();
+  const [car, setCar] = useState<CarDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const res = await dispatch(fetchCarById(id));
+    if (fetchCarById.fulfilled.match(res) && res.payload) {
+      setCar(res.payload as CarDetail);
+      setError(null);
+    } else {
+      setError(typeof res.payload === "string" ? res.payload : "This vehicle couldn't be loaded.");
+    }
+    setLoading(false);
+  }, [dispatch, id]);
 
   useEffect(() => {
-    if (selectedCar && selectedCar.id === params.id) {
-      setCar(selectedCar);
-      setLoading(false);
-    } else {
-      dispatch(fetchCarById(params.id as string));
-    }
-  }, [selectedCar, params.id, dispatch]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetch on mount / id change
+    void load();
+  }, [load]);
+  useOnDataSynced(load);
 
-  if (loading) {
+  if (loading && !car) {
     return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading car details...</p>
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-72" />
+        <div className="grid gap-6 xl:grid-cols-3">
+          <Skeleton className="h-96 xl:col-span-2" />
+          <Skeleton className="h-96" />
         </div>
       </div>
     );
   }
 
-  if (error || !car) {
+  if (!car) {
     return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="text-center">
-          <h3 className="text-lg font-medium text-gray-800 dark:text-white mb-2">
-            {error || "Car not found"}
-          </h3>
-          <button
-            onClick={() => router.push("/dashboard/cars")}
-            className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
-          >
-            Go back to cars list
-          </button>
+      <div className="card">
+        <ErrorState message={error} onRetry={load} />
+        <div className="-mt-8 pb-10 text-center">
+          <Link href="/dashboard/cars" className="inline-flex items-center gap-1.5 text-sm font-medium text-primary-text hover:underline">
+            <ArrowLeft className="size-4" /> Back to fleet
+          </Link>
         </div>
       </div>
     );

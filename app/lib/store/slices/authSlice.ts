@@ -1,230 +1,75 @@
-import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-// import { resetAllSlices } from "./rootActions";
-import apiService from "../../../utils/APIPaths";
+import { createAsyncThunk, createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { authApi, type SessionUser } from "../../authApi";
 
-interface Tokens {
-  access: string;
-  refresh: string;
-}
-
-interface User {
-  email: string;
-  first_name: string;
-  last_name: string;
-}
-
+/**
+ * Who is signed in - for display only. The real session is the httpOnly
+ * cookie held by the BFF; this state just remembers the name and email so
+ * the console can render offline.
+ */
 interface AuthState {
-  accessToken: string | null;
-  refreshToken: string | null;
   first_name: string | null;
   last_name: string | null;
+  email: string;
   isAuthenticated: boolean;
   loading: boolean;
-  error: any;
-  email: string;
-  phone_number: string;
-  redirectUrl?: string;
-  password?: string; // Added because of setConfirmPassword reducer
+  error: string | null;
 }
 
-
-
-export const loginUser = createAsyncThunk(
-  "auth/login",
-  async (userData: any, thunkAPI) => {
-    try {
-      const response = await apiService.login(userData);
-      return response.data;
-    } catch (error: any) {
-      const errorData = error.response?.data || error.data || error.message;
-      return thunkAPI.rejectWithValue(errorData);
-    }
-  }
-);
-
-export const logoutUser = createAsyncThunk(
-  "auth/logout",
-  async (_, thunkAPI) => {
-    try {
-      const response = await apiService.logout();
-      return response.data;
-    } catch (error: any) {
-      return thunkAPI.rejectWithValue(error.response?.data);
-    }
-  }
-);
-
-export const registerUser = createAsyncThunk(
-  "auth/register",
-  async (userData: any, thunkAPI) => {
-    try {
-      const response = await apiService.register(userData);
-      return response.data;
-    } catch (error: any) {
-      return thunkAPI.rejectWithValue(error.response?.data);
-    }
-  }
-);
-
-export const verifyEmail = createAsyncThunk(
-  "auth/verifyEmail",
-  async (userData: any, thunkAPI) => {
-    try {
-      const response = await apiService.verifyEmail(userData);
-      return response.data;
-    } catch (error: any) {
-      return thunkAPI.rejectWithValue(error.response?.data || error.message);
-    }
-  }
-);
-
-export const verifyPhoneNumber = createAsyncThunk(
-  "auth/verifyPhoneNumber",
-  async (userData: any, thunkAPI) => {
-    try {
-      const response = await apiService.VerifyPhoneNumber(userData);
-      return response; // Note: Original code returned 'response' here, not 'response.data'
-    } catch (error: any) {
-      return thunkAPI.rejectWithValue(error.response?.data);
-    }
-  }
-);
-
-export const verifyPhoneNumberOTP = createAsyncThunk(
-  "auth/verifyPhoneNumberOTP",
-  async (userData: any, { rejectWithValue }) => {
-    try {
-      const response = await apiService.VerifyPhoneNumberOTP(userData);
-      return response.data;
-    } catch (error: any) {
-      return rejectWithValue(error.response?.data);
-    }
-  }
-);
-
-
 const initialState: AuthState = {
-  accessToken: null,
-  refreshToken: null,
   first_name: null,
   last_name: null,
+  email: "",
   isAuthenticated: false,
   loading: false,
   error: null,
-  email: "",
-  phone_number: "",
 };
+
+export const loginUser = createAsyncThunk<SessionUser, { email: string; password: string }, { rejectValue: string }>(
+  "auth/login",
+  async ({ email, password }, { rejectWithValue }) => {
+    try {
+      return (await authApi.login(email, password)).user;
+    } catch (err) {
+      return rejectWithValue(err instanceof Error ? err.message : "Sign-in failed.");
+    }
+  }
+);
+
+export const logoutUser = createAsyncThunk("auth/logout", async () => {
+  await authApi.logout();
+});
 
 const authSlice = createSlice({
   name: "auth",
   initialState,
   reducers: {
-    setTempAuthData: (state, action: PayloadAction<{ tokens: any; user: User }>) => {
-      const { tokens, user } = action.payload;
-      state.accessToken = tokens.access;
-      state.refreshToken = tokens.refresh;
-      state.first_name = user.first_name;
-      state.last_name = user.last_name;
-      state.email = user.email;
-    },
-    setEmail(state, action: PayloadAction<string>) {
-      state.email = action.payload;
-    },
-    setforgottenPasswordRequest(state, action: PayloadAction<string>) {
-      state.email = action.payload;
-    },
-    setConfirmPassword(state, action: PayloadAction<string>) {
-      state.password = action.payload;
-    },
-    setPhoneNumbers(state, action: PayloadAction<string>) {
-      state.phone_number = action.payload;
-    },
-    userState: (state, action: PayloadAction<{ first_name: string; last_name: string }>) => {
-      const { first_name, last_name } = action.payload;
-      state.first_name = first_name;
-      state.last_name = last_name;
+    setUser(state, action: PayloadAction<SessionUser>) {
+      state.first_name = action.payload.first_name;
+      state.last_name = action.payload.last_name;
+      state.email = action.payload.email;
       state.isAuthenticated = true;
     },
-    logout: (state) => {
-      state.accessToken = null;
-      state.refreshToken = null;
-      state.first_name = null;
-      state.last_name = null;
-      state.isAuthenticated = false;
-      state.loading = false;
-    },
-    refreshToken: (state, action: PayloadAction<{ accessToken: string; refreshToken: string }>) => {
-      state.accessToken = action.payload.accessToken;
-      state.refreshToken = action.payload.refreshToken;
+    logout() {
+      return initialState;
     },
   },
   extraReducers: (builder) => {
     builder
-      // Login User
       .addCase(loginUser.pending, (state) => {
         state.loading = true;
         state.error = null;
       })
       .addCase(loginUser.fulfilled, (state, action) => {
+        authSlice.caseReducers.setUser(state, action);
         state.loading = false;
-        const { user, tokens } = action.payload;  
-        state.accessToken = tokens.access;
-        state.refreshToken = tokens.refresh;
-        state.first_name = user.first_name;
-        state.last_name = user.last_name;
-        state.email = user.email;
-        state.isAuthenticated = true;
       })
       .addCase(loginUser.rejected, (state, action) => {
         state.loading = false;
-        state.error = action.payload;
+        state.error = action.payload ?? "Sign-in failed.";
       })
-      // Logout User
-      .addCase(logoutUser.fulfilled, (state) => {
-        state.accessToken = null;
-        state.refreshToken = null;
-        state.first_name = null;
-        state.last_name = null;
-        state.isAuthenticated = false;
-        state.loading = false;
-        state.error = null;
-      })
-      // Verify Email
-      .addCase(verifyEmail.fulfilled, (state, action) => {
-        state.loading = false;
-        const { access, refresh } = action.payload.tokens;
-        state.accessToken = access;
-        state.refreshToken = refresh;
-      })
-      // Verify phone_number OTP
-      .addCase(verifyPhoneNumberOTP.fulfilled, (state, action) => {
-        state.loading = false;
-        const { first_name, last_name, tokens } = action.payload;
-        state.accessToken = tokens.access;
-        state.refreshToken = tokens.refresh;
-        state.first_name = first_name;
-        state.last_name = last_name;
-        state.isAuthenticated = true;
-      })
-      .addMatcher(
-        (action) => action.type.endsWith("/pending"),
-        (state) => {
-          state.loading = true;
-          state.error = null;
-        }
-      );
+      .addCase(logoutUser.fulfilled, () => initialState);
   },
 });
 
-export const {
-  logout,
-  refreshToken,
-  setEmail,
-  setConfirmPassword,
-  setforgottenPasswordRequest,
-  setPhoneNumbers,
-  userState,
-} = authSlice.actions;
-
+export const { logout, setUser } = authSlice.actions;
 export default authSlice.reducer;
-

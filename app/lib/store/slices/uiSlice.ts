@@ -16,9 +16,6 @@ export const uiSlice = createSlice({
   name: 'ui',
   initialState,
   reducers: {
-    toggleDarkMode: (state) => {
-      state.darkMode = !state.darkMode;
-    },
     setDarkMode: (state, action: PayloadAction<boolean>) => {
       state.darkMode = action.payload;
     },
@@ -34,5 +31,5 @@ export const uiSlice = createSlice({
   },
 });
 
-export const { toggleDarkMode, setDarkMode, toggleSidebar, setSidebar, setCurrentPage } = uiSlice.actions;
+export const { setDarkMode, toggleSidebar, setSidebar, setCurrentPage } = uiSlice.actions;
 export default uiSlice.reducer;

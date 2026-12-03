@@ -48,7 +48,7 @@ export interface Car {
   // dailyRate?: number;
   depreciationRate?: number;
   currentValue?: number;
-  status: "available" | "rented" | "maintenance" | "retired";
+  status: "available" | "rented" | "reserved" | "extended_booking" | "maintenance" | "retired";
   imageUrl: string;
   // rating: number;
   total_revenue: number;
@@ -60,6 +60,14 @@ export interface Car {
   bookings: CarBooking[];
   
   // Additional fields for backend integration
+  color_hex?: string;
+  status_display?: string;
+  fuel_type_display?: string;
+  transmission_display?: string;
+  net_profit?: number | string;
+  purchase_price?: number | string;
+  purchase_date?: string;
+  created_at?: string;
   license_plate?: string;
   vin?: string;
   weekly_rate?: number;
@@ -81,6 +89,7 @@ export interface CarFormData {
   model: string;
   year: number;
   color: string;
+  color_hex?: string;
   license_plate: string;
   vin?: string;
   purchase_price: number;

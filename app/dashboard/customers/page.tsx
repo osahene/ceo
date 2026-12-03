@@ -1,540 +1,389 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import { AppDispatch, RootState } from "@/app/lib/store/store";
+import toast from "react-hot-toast";
+import { Banknote, ChevronRight, Download, Mail, MessageSquare, Send, Star, UserCheck, Users } from "lucide-react";
+import PageHeader from "@/app/components/ui/PageHeader";
+import StatCard from "@/app/components/ui/StatCard";
+import Panel from "@/app/components/ui/Panel";
+import Modal from "@/app/components/ui/Modal";
+import EmptyState, { ErrorState } from "@/app/components/ui/EmptyState";
+import { Badge, StatusBadge } from "@/app/components/ui/Badge";
+import { Avatar, SearchInput, Segmented, Skeleton } from "@/app/components/ui/Controls";
+import CustomerDetailModal from "./customerDetail/CustomerDetailModal";
+import type { AppDispatch, RootState } from "@/app/lib/store/store";
 import {
   fetchCustomers,
-  setSearchTerm,
-  setFilter,
-  selectFilteredCustomers,
   selectCustomersFilters,
   selectCustomersSearchTerm,
+  selectFilteredCustomers,
   sendBulkMessage,
-  fetchCustomerById,
+  setFilter,
+  setSearchTerm,
 } from "@/app/lib/store/slices/customersSlice";
-import {
-  Users,
-  Star,
-  Crown,
-  Award,
-  Trophy,
-  Medal,
-  Mail,
-  MessageSquare,
-  Filter,
-  Search,
-  Phone,
-  Calendar,
-  TrendingUp,
-  Eye,
-} from "lucide-react";
-import MetricsGrid from "@/app/components/homepage/MetricsGrid";
-import CustomerDetailModal from "./customerDetail/CustomerDetailModal";
+import { downloadCsv } from "@/app/lib/hooks";
+import { useOnDataSynced } from "@/app/lib/live";
+import { formatDate, formatMoney, formatNumber, titleCase } from "@/app/lib/format";
+import { isQueuedOfflineError } from "@/app/utils/axiosInstance";
+
+const TEMPLATES = [
+  "Thank you for renting with YOS Car Rentals. We look forward to serving you again!",
+  "This month only: 10% off weekly rentals. Call us to book.",
+  "New vehicles have joined our fleet. Call us to reserve yours.",
+  "Reminder: please return your rental by 8:00 AM on the due date.",
+];
+
+const VIP = new Set(["gold", "platinum", "diamond"]);
+const PAGE = 25;
 
 export default function CustomersPage() {
   const dispatch = useDispatch<AppDispatch>();
-  const [selectedCustomers, setSelectedCustomers] = useState<string[]>([]);
-  const [message, setMessage] = useState("");
-  const [messageType, setMessageType] = useState<"sms" | "email">("sms");
-  const [detailCustomerId, setDetailCustomerId] = useState<string | null>(null);
-  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
-
-  // Get data from Redux
-  const { customers, loading, error } = useSelector((state: RootState) => state.customers);
-  const filteredCustomers = useSelector(selectFilteredCustomers);
+  const { customers, loading, error } = useSelector((s: RootState) => s.customers);
+  const filtered = useSelector(selectFilteredCustomers);
   const filters = useSelector(selectCustomersFilters);
   const searchTerm = useSelector(selectCustomersSearchTerm);
 
-  // Fetch customers on component mount
-  useEffect(() => {
-    dispatch(fetchCustomers(customers));
+  const [selected, setSelected] = useState<string[]>([]);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const [channel, setChannel] = useState<"sms" | "email">("sms");
+  const [sending, setSending] = useState(false);
+  const [shown, setShown] = useState(PAGE);
+
+  const load = useCallback(() => {
+    void dispatch(fetchCustomers({}));
   }, [dispatch]);
+  useEffect(load, [load]);
+  useOnDataSynced(load);
 
-  const getBadgeIcon = (tier: string) => {
-    switch (tier) {
-      case "diamond":
-        return <Crown className="w-5 h-5 text-purple-500" />;
-      case "platinum":
-        return <Award className="w-5 h-5 text-blue-500" />;
-      case "gold":
-        return <Trophy className="w-5 h-5 text-yellow-500" />;
-      case "silver":
-        return <Medal className="w-5 h-5 text-gray-400" />;
-      case "bronze":
-        return <Medal className="w-5 h-5 text-orange-700" />;
-      default:
-        return null;
-    }
-  };
+  const stats = useMemo(() => {
+    const active = customers.filter((c) => c.status === "active").length;
+    const vip = customers.filter((c) => VIP.has(c.loyalty_tier)).length;
+    const spent = customers.reduce((s, c) => s + (Number(c.total_spent) || 0), 0);
+    const repeat = customers.filter((c) => Number(c.total_bookings) > 1).length;
+    const monthAgo = Date.now() - 30 * 86_400_000;
+    const newThisMonth = customers.filter((c) => c.created_at && new Date(c.created_at).getTime() >= monthAgo).length;
+    return { active, vip, spent, repeat, newThisMonth };
+  }, [customers]);
 
-  const handleSelectAll = () => {
-    if (selectedCustomers.length === filteredCustomers.length) {
-      setSelectedCustomers([]);
-    } else {
-      setSelectedCustomers(filteredCustomers.map((c) => c.id));
-    }
-  };
+  const recipients = selected.length || filtered.length;
+  const visible = filtered.slice(0, shown);
+  const allVisibleSelected = visible.length > 0 && visible.every((c) => selected.includes(c.id));
 
-  const handleSelectCustomer = (id: string) => {
-    if (selectedCustomers.includes(id)) {
-      setSelectedCustomers(selectedCustomers.filter((cId) => cId !== id));
-    } else {
-      setSelectedCustomers([...selectedCustomers, id]);
-    }
-  };
+  const toggleAll = () =>
+    setSelected((s) => (allVisibleSelected ? s.filter((id) => !visible.some((c) => c.id === id)) : Array.from(new Set([...s, ...visible.map((c) => c.id)]))));
+  const toggle = (id: string) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
-  const handleSendMessage = async () => {
-    if (!message.trim()) {
-      alert("Please enter a message");
-      return;
-    }
-
+  const send = async () => {
+    if (!message.trim()) return;
+    setSending(true);
     try {
-      await dispatch(sendBulkMessage({
-        customerIds: selectedCustomers,
-        message,
-        type: messageType,
-      })).unwrap();
-
-      alert("Message sent successfully!");
+      await dispatch(
+        sendBulkMessage({
+          customerIds: selected.length ? selected : filtered.map((c) => c.id),
+          message: message.trim(),
+          type: channel,
+        })
+      ).unwrap();
+      toast.success(`Message sent to ${recipients} customer${recipients === 1 ? "" : "s"}`);
+      setComposeOpen(false);
       setMessage("");
-      setSelectedCustomers([]);
-    } catch (error: any) {
-      alert(`Failed to send message: ${error}`);
+      setSelected([]);
+    } catch (err) {
+      if (isQueuedOfflineError(err)) setComposeOpen(false);
+      else toast.error(typeof err === "string" ? err : "The message couldn't be sent.");
+    } finally {
+      setSending(false);
     }
   };
 
-  // const handleViewDetails = (customerId: string) => {
-  //   setDetailCustomerId(customerId);
-  //   setIsDetailModalOpen(true);
-  // };
-
-const handleViewDetails = (customerId: string) => {
-  const customer = customers.find(c => c.id === customerId);
-
-  if (customer) {
-    dispatch(fetchCustomerById(customerId));
-  }
-
-  setDetailCustomerId(customerId);
-  setIsDetailModalOpen(true);
-};
-
-  const customerMetrics = [
-    {
-      title: "Total Customers",
-      value: customers.length,
-      change: "0%",
-      icon: Users,
-      color: "from-pink-500 to-rose-500",
-    },
-    {
-      title: "Active Customers",
-      value: customers.filter(c => c.status === 'active').length,
-      change: "+3%",
-      icon: Users,
-      color: "from-blue-500 to-indigo-500",
-    },
-    {
-      title: "VIP Customers",
-      value: customers.filter(c => ['gold', 'platinum', 'diamond'].includes(c.loyalty_tier)).length,
-      change: "+5%",
-      icon: Star,
-      color: "from-red-500 to-orange-500",
-    },
-    {
-      title: "Avg. Bookings",
-      value: customers.length > 0 
-        ? (customers.reduce((sum, c) => sum + Number(c.total_bookings), 0) / customers.length).toFixed(1)
-        : "0.0",
-      change: "6%",
-      icon: TrendingUp,
-      color: "from-yellow-500 to-amber-500",
-    },
-  ];
+  const exportCsv = () =>
+    downloadCsv(
+      `yos-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+      filtered.map((c) => ({
+        Name: c.full_name,
+        Phone: c.phone,
+        Email: c.email,
+        Bookings: c.total_bookings,
+        "Total spent (GHS)": c.total_spent,
+        "Last booking": c.last_booking ?? "",
+        Tier: titleCase(c.loyalty_tier),
+        Status: titleCase(c.status),
+      }))
+    );
 
   return (
     <div className="space-y-6">
-      {/* Customer Detail Modal */}
-      {detailCustomerId && (
-        <CustomerDetailModal
-          customerId={detailCustomerId}
-          isOpen={isDetailModalOpen}
-          onClose={() => {
-            setIsDetailModalOpen(false);
-            setDetailCustomerId(null);
-          }}
+      <PageHeader
+        title="Customers"
+        description="Everyone who has rented from YOS, their value to the business and how to reach them."
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={exportCsv} disabled={!filtered.length}>
+              <Download className="size-4" />
+              <span className="hidden sm:inline">Export</span>
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setComposeOpen(true)} disabled={!customers.length}>
+              <Send className="size-4" />
+              Message {selected.length ? `${selected.length} selected` : "customers"}
+            </button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <StatCard label="Customers" value={formatNumber(customers.length)} icon={Users} hint={`${stats.newThisMonth} joined in the last 30 days`} loading={loading && !customers.length} />
+        <StatCard label="Active" value={formatNumber(stats.active)} icon={UserCheck} tone="success" hint={`${stats.repeat} repeat renters`} loading={loading && !customers.length} />
+        <StatCard label="VIP (Gold+)" value={formatNumber(stats.vip)} icon={Star} tone="warning" loading={loading && !customers.length} />
+        <StatCard
+          label="Lifetime value"
+          value={formatMoney(stats.spent)}
+          icon={Banknote}
+          tone="info"
+          hint={customers.length ? `${formatMoney(stats.spent / customers.length)} per customer` : undefined}
+          loading={loading && !customers.length}
         />
-      )}
-
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-800 dark:text-white">
-            Customer Management
-          </h2>
-          <p className="text-gray-600 dark:text-gray-400">
-            Manage customer relationships and communications
-          </p>
-        </div>
       </div>
 
-      {/* Error Alert */}
-      {error && (
-        <div className="bg-red-50 dark:bg-red-900/20 border-l-4 border-red-500 p-4 rounded">
-          <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
-        </div>
-      )}
-
-      {/* Stats */}
-      <MetricsGrid metrics={customerMetrics} />
-
-      {/* Filters and Search */}
-      <div className="flex flex-col md:flex-row gap-4">
-        <div className="flex-1">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
-            <input
-              type="text"
-              placeholder="Search customers by name, email, or phone..."
-              value={searchTerm}
-              onChange={(e) => dispatch(setSearchTerm(e.target.value))}
-              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
+      <Panel bodyClassName="">
+        <div className="flex flex-col gap-3 border-b border-border p-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-2">
+            <Segmented
+              label="Status"
+              value={filters.status}
+              onChange={(v) => dispatch(setFilter({ status: v }))}
+              options={[
+                { value: "all", label: "All" },
+                { value: "active", label: "Active" },
+                { value: "inactive", label: "Inactive" },
+                { value: "blocked", label: "Blocked" },
+              ]}
             />
-          </div>
-        </div>
-        <div className="flex items-center space-x-4">
-          <select
-            value={filters.status}
-            onChange={(e) => dispatch(setFilter({ status: e.target.value }))}
-            className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-          >
-            <option value="all">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-            <option value="blocked">Blocked</option>
-            <option value="suspended">Suspended</option>
-          </select>
-          <select
-            value={filters.loyalty_tier}
-            onChange={(e) => dispatch(setFilter({ loyalty_tier: e.target.value }))}
-            className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-          >
-            <option value="all">All Tiers</option>
-            <option value="bronze">Bronze</option>
-            <option value="silver">Silver</option>
-            <option value="gold">Gold</option>
-            <option value="platinum">Platinum</option>
-            <option value="diamond">Diamond</option>
-          </select>
-          <button className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg">
-            <Filter className="w-5 h-5 text-gray-600 dark:text-gray-300" />
-          </button>
-        </div>
-      </div>
-
-      {/* Customers Table */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl shadow overflow-hidden">
-        <div className="p-6 border-b border-gray-200 dark:border-gray-700 flex justify-between items-center">
-          <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-            Customer List
-          </h3>
-          {loading && (
-            <div className="flex items-center text-blue-600">
-              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600 mr-2"></div>
-              Loading...
-            </div>
-          )}
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-gray-200 dark:border-gray-700">
-                <th className="py-3 px-4">
-                  <div className="flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={selectedCustomers.length === filteredCustomers.length}
-                      onChange={handleSelectAll}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    />
-                  </div>
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Customer
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Contact
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Total Bookings
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Total Spent
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Last Booking
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Status
-                </th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                  Detail
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredCustomers.map((customer) => (
-                <tr
-                  key={customer.id}
-                  className="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50"
-                >
-                  <td className="py-3 px-4">
-                    <input
-                      type="checkbox"
-                      checked={selectedCustomers.includes(customer.id)}
-                      onChange={() => handleSelectCustomer(customer.id)}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    />
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="flex items-center">
-                      <div className="w-10 h-10 bg-linear-to-r from-blue-500 to-indigo-500 rounded-full flex items-center justify-center text-white font-semibold">
-                        {customer.first_name.charAt(0)}{customer.last_name.charAt(0)}
-                      </div>
-                      <div className="ml-3">
-                        <div className="flex items-center">
-                          <span className="font-medium text-gray-800 mr-2 dark:text-white">
-                            {customer.full_name}
-                          </span>
-                          {customer.loyalty_tier && (
-                            <div
-                              className="ml-2"
-                              title={`${customer.loyalty_tier_display} Tier`}
-                            >
-                              {getBadgeIcon(customer.loyalty_tier)}
-                            </div>
-                          )}
-                        </div>
-                        <p className="text-sm text-gray-500">
-                          {customer.occupation || "No occupation"}
-                        </p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center text-sm">
-                        <Mail className="w-4 h-4 text-gray-400 mr-2" />
-                        {customer.email}
-                      </div>
-                      <div className="flex items-center text-sm">
-                        <Phone className="w-4 h-4 text-gray-400 mr-2" />
-                        {customer.phone}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="flex items-center">
-                      <Calendar className="w-4 h-4 text-gray-400 mr-2" />
-                      <span className="font-medium">
-                        {customer.total_bookings}
-                      </span>
-                      {customer.total_bookings >= 5 && (
-                        <Star className="w-4 h-4 text-yellow-500 ml-2" />
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4 font-medium">
-                    ¢{customer.total_spent.toLocaleString()}
-                  </td>
-                  <td className="py-3 px-4">
-                    {customer.last_booking
-                      ? new Date(customer.last_booking).toLocaleDateString()
-                      : "Never"}
-                  </td>
-                  <td className="py-3 px-4">
-                    <span
-                      className={`
-                        px-3 py-1 rounded-full text-sm font-medium
-                        ${
-                          customer.status === "active"
-                            ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-                            : "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-                        }
-                      `}
-                    >
-                      {customer.status_display}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4">
-                    <button
-                      onClick={() => handleViewDetails(customer.id)}
-                      className="flex items-center text-blue-600 hover:text-blue-800"
-                    >
-                      <Eye className="w-4 h-4 mr-1" />
-                      View
-                    </button>
-                  </td>
-                </tr>
+            <select
+              aria-label="Loyalty tier"
+              value={filters.loyalty_tier}
+              onChange={(e) => dispatch(setFilter({ loyalty_tier: e.target.value }))}
+              className="input w-auto py-1.5"
+            >
+              <option value="all">All tiers</option>
+              {["bronze", "silver", "gold", "platinum", "diamond"].map((t) => (
+                <option key={t} value={t}>
+                  {titleCase(t)}
+                </option>
               ))}
-            </tbody>
-          </table>
-          
-          {filteredCustomers.length === 0 && !loading && (
-            <div className="text-center py-12">
-              <Users className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-              <h3 className="text-lg font-medium text-gray-800 dark:text-white mb-2">
-                No customers found
-              </h3>
-              <p className="text-gray-600 dark:text-gray-400">
-                {searchTerm || Object.values(filters).some(v => v !== 'all' && v !== 0)
-                  ? "Try adjusting your search or filters"
-                  : "No customers in the system yet"}
-              </p>
+            </select>
+          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={(v) => {
+              dispatch(setSearchTerm(v));
+              setShown(PAGE);
+            }}
+            placeholder="Search name, phone or email"
+            className="w-full lg:w-80"
+          />
+        </div>
+
+        {loading && !customers.length ? (
+          <div className="space-y-3 p-5">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-12" />
+            ))}
+          </div>
+        ) : error && !customers.length ? (
+          <ErrorState message={error} onRetry={load} />
+        ) : !filtered.length ? (
+          <EmptyState
+            icon={Users}
+            title={customers.length ? "No customers match" : "No customers yet"}
+            description={customers.length ? "Try a different search or filter." : "Customers are added when the transport manager records a booking."}
+          />
+        ) : (
+          <>
+            {selected.length > 0 && (
+              <div className="flex items-center justify-between gap-3 border-b border-border bg-primary-soft px-4 py-2 text-sm sm:px-5">
+                <span className="font-medium text-primary-text">{selected.length} selected</span>
+                <button type="button" className="text-sm font-medium text-primary-text hover:underline" onClick={() => setSelected([])}>
+                  Clear selection
+                </button>
+              </div>
+            )}
+
+            {/* Desktop */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="table-base">
+                <thead>
+                  <tr>
+                    <th className="w-10">
+                      <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} aria-label="Select all" className="size-4 accent-[var(--primary)]" />
+                    </th>
+                    <th>Customer</th>
+                    <th>Contact</th>
+                    <th className="text-right">Bookings</th>
+                    <th className="text-right">Total spent</th>
+                    <th>Last booking</th>
+                    <th>Status</th>
+                    <th className="w-10" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((c) => (
+                    <tr key={c.id} className="cursor-pointer" onClick={() => setDetailId(c.id)}>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(c.id)}
+                          onChange={() => toggle(c.id)}
+                          aria-label={`Select ${c.full_name}`}
+                          className="size-4 accent-[var(--primary)]"
+                        />
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-3">
+                          <Avatar name={c.full_name} />
+                          <div className="min-w-0">
+                            <p className="flex items-center gap-2 font-medium text-foreground">
+                              {c.full_name}
+                              {VIP.has(c.loyalty_tier) && <Badge tone="warning">{c.loyalty_tier_display || titleCase(c.loyalty_tier)}</Badge>}
+                            </p>
+                            <p className="truncate text-xs text-muted">{c.occupation || c.address_city || "—"}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <p className="text-foreground">{c.phone}</p>
+                        <p className="max-w-52 truncate text-xs text-muted">{c.email}</p>
+                      </td>
+                      <td className="tabular text-right">{c.total_bookings}</td>
+                      <td className="tabular text-right font-medium">{formatMoney(c.total_spent)}</td>
+                      <td className="whitespace-nowrap text-muted">{c.last_booking ? formatDate(c.last_booking) : "Never"}</td>
+                      <td>
+                        <StatusBadge status={c.status} label={c.status_display} />
+                      </td>
+                      <td>
+                        <ChevronRight className="size-4 text-muted" aria-hidden />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
-      </div>
 
-      {/* Broadcast Message Section */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl shadow p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-            Broadcast Message
-          </h3>
-          <div className="text-sm text-gray-600 dark:text-gray-400">
-            Selected: {selectedCustomers.length} customers
-          </div>
-        </div>
+            {/* Mobile */}
+            <ul className="divide-y divide-border md:hidden">
+              {visible.map((c) => (
+                <li key={c.id} className="flex items-center gap-3 px-4 py-3">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(c.id)}
+                    onChange={() => toggle(c.id)}
+                    aria-label={`Select ${c.full_name}`}
+                    className="size-4 shrink-0 accent-[var(--primary)]"
+                  />
+                  <button type="button" onClick={() => setDetailId(c.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <Avatar name={c.full_name} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium text-foreground">{c.full_name}</p>
+                      <p className="truncate text-xs text-muted">
+                        {c.phone} · {c.total_bookings} bookings
+                      </p>
+                    </div>
+                    <p className="tabular shrink-0 text-sm font-semibold text-foreground">{formatMoney(c.total_spent)}</p>
+                  </button>
+                </li>
+              ))}
+            </ul>
 
-        <div className="space-y-4">
-          {/* Message Type Selection */}
-          <div className="flex space-x-4">
-            <button
-              onClick={() => setMessageType("sms")}
-              className={`flex-1 py-3 px-4 rounded-lg border ${
-                messageType === "sms"
-                  ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
-                  : "border-gray-300 dark:border-gray-600"
-              }`}
-            >
-              <MessageSquare
-                className={`w-5 h-5 mx-auto mb-2 ${
-                  messageType === "sms" ? "text-blue-500" : "text-gray-400"
-                }`}
-              />
-              <span
-                className={`font-medium ${
-                  messageType === "sms"
-                    ? "text-blue-600 dark:text-blue-400"
-                    : "text-gray-600 dark:text-gray-400"
-                }`}
-              >
-                SMS Message
+            <div className="flex flex-col items-center justify-between gap-2 border-t border-border px-4 py-3 text-sm text-muted sm:flex-row sm:px-5">
+              <span>
+                Showing <span className="tabular font-medium text-foreground">{visible.length}</span> of{" "}
+                <span className="tabular font-medium text-foreground">{filtered.length}</span> customers
               </span>
-            </button>
-            <button
-              onClick={() => setMessageType("email")}
-              className={`flex-1 py-3 px-4 rounded-lg border ${
-                messageType === "email"
-                  ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
-                  : "border-gray-300 dark:border-gray-600"
-              }`}
-            >
-              <Mail
-                className={`w-5 h-5 mx-auto mb-2 ${
-                  messageType === "email" ? "text-blue-500" : "text-gray-400"
-                }`}
-              />
-              <span
-                className={`font-medium ${
-                  messageType === "email"
-                    ? "text-blue-600 dark:text-blue-400"
-                    : "text-gray-600 dark:text-gray-400"
-                }`}
-              >
-                Email Message
-              </span>
-            </button>
-          </div>
-
-          {/* Message Editor */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Compose Message
-            </label>
-            <textarea
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder={`Type your ${
-                messageType === "sms" ? "SMS" : "email"
-              } message here...`}
-              rows={4}
-              className="w-full px-4 py-3 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white resize-none"
-            />
-            <div className="mt-2 flex items-center justify-between">
-              <span className="text-sm text-gray-500">
-                {message.length} characters
-              </span>
-              {messageType === "sms" && (
-                <span className="text-sm text-gray-500">
-                  {Math.ceil(message.length / 160)} SMS
-                </span>
+              {visible.length < filtered.length && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShown((n) => n + PAGE)}>
+                  Show more
+                </button>
               )}
             </div>
-          </div>
+          </>
+        )}
+      </Panel>
 
-          {/* Quick Templates */}
+      {detailId && <CustomerDetailModal customerId={detailId} isOpen onClose={() => setDetailId(null)} />}
+
+      <Modal
+        open={composeOpen}
+        onClose={() => !sending && setComposeOpen(false)}
+        dismissible={!sending}
+        title="Message customers"
+        description={
+          selected.length
+            ? `Sending to ${selected.length} selected customer${selected.length === 1 ? "" : "s"}.`
+            : `No one is selected, so this goes to all ${filtered.length} customers in the current list.`
+        }
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setComposeOpen(false)} disabled={sending}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={send} disabled={sending || !message.trim()}>
+              <Send className="size-4" />
+              {sending ? "Sending…" : `Send to ${recipients}`}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Channel">
+            {(
+              [
+                ["sms", "SMS", MessageSquare],
+                ["email", "Email", Mail],
+              ] as const
+            ).map(([value, label, Icon]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={channel === value}
+                onClick={() => setChannel(value)}
+                className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium ${
+                  channel === value ? "border-primary bg-primary-soft text-primary-text" : "border-border text-muted hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-4" /> {label}
+              </button>
+            ))}
+          </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Quick Templates
+            <label htmlFor="bulk-message" className="label">
+              Message
             </label>
+            <textarea id="bulk-message" rows={5} className="input resize-none" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Type your message…" />
+            <p className="hint flex justify-between">
+              <span>{message.length} characters</span>
+              {channel === "sms" && <span>{Math.max(1, Math.ceil(message.length / 160))} SMS each</span>}
+            </p>
+          </div>
+          <div>
+            <p className="label">Templates</p>
             <div className="flex flex-wrap gap-2">
-              {[
-                "Special offer: 20% off your next booking!",
-                "Thank you for being a loyal customer!",
-                "New luxury cars available for booking.",
-                "Maintenance reminder for your current rental.",
-              ].map((template) => (
+              {TEMPLATES.map((t) => (
                 <button
-                  key={template}
-                  onClick={() => setMessage(template)}
-                  className="px-3 py-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg text-sm transition-colors"
+                  key={t}
+                  type="button"
+                  onClick={() => setMessage(t)}
+                  className="rounded-lg border border-border px-2.5 py-1.5 text-left text-xs text-muted hover:bg-surface-muted hover:text-foreground"
                 >
-                  {template}
+                  {t}
                 </button>
               ))}
             </div>
           </div>
-
-          {/* Send Button */}
-          <div className="pt-4 border-t border-gray-200 dark:border-gray-700">
-            <button
-              onClick={handleSendMessage}
-              disabled={!message.trim()}
-              className={`w-full py-3 px-4 rounded-lg font-medium transition-colors ${
-                message.trim()
-                  ? "bg-linear-to-r from-blue-600 to-indigo-600 text-white hover:opacity-90"
-                  : "bg-gray-100 dark:bg-gray-700 text-gray-400 cursor-not-allowed"
-              }`}
-            >
-              <Mail className="w-5 h-5 inline mr-2" />
-              Send {messageType === "sms" ? "SMS" : "Email"} to{" "}
-              {selectedCustomers.length > 0
-                ? `${selectedCustomers.length} Selected Customers`
-                : "All Customers"}
-            </button>
-            <p className="text-sm text-gray-500 dark:text-gray-400 text-center mt-2">
-              {selectedCustomers.length === 0
-                ? "Message will be sent to all customers"
-                : `Message will be sent to ${selectedCustomers.length} selected customers`}
-            </p>
-          </div>
         </div>
-      </div>
+      </Modal>
     </div>
   );
 }

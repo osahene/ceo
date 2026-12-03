@@ -1,208 +1,135 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
-import { useRouter } from 'next/navigation';
-import { AppDispatch, RootState } from '@/app/lib/store/store';
-import {
-  setStep,
-  setEmail,
-  setQuestions,
-  setResetToken,
-  setLoading,
-  setError,
-  resetState,
-} from '@/app/lib/store/slices/passwrodResetSlice';
-import apiService from '@/app/utils/APIPaths';
-import { toast } from 'react-hot-toast';
+import Link from "next/link";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "react-hot-toast";
+import { ArrowLeft, KeyRound, Loader2 } from "lucide-react";
+import { authApi } from "@/app/lib/authApi";
+
+type Step = "email" | "questions" | "password";
 
 export default function ForgotPasswordPage() {
-  const dispatch = useDispatch<AppDispatch>();
   const router = useRouter();
-  const { step, email, questions, resetToken, loading, error } = useSelector(
-    (state: RootState) => state.passwordReset
-  );
+  const [step, setStep] = useState<Step>("email");
+  const [email, setEmail] = useState("");
+  const [questions, setQuestions] = useState<{ id: number; question: string }[]>([]);
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [resetToken, setResetToken] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const [answers, setAnswers] = useState<{ question_id: number; answer: string }[]>([]);
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-
-  // Step 1: Request questions by email
-  const handleRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email) {
-      toast.error('Please enter your email');
-      return;
-    }
-    dispatch(setLoading(true));
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
     try {
-      const res = await apiService.requestPasswordReset({ email });
-      dispatch(setQuestions(res.data.questions));
-      dispatch(setStep(2));
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to request reset');
+      await fn();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
-      dispatch(setLoading(false));
+      setBusy(false);
     }
   };
 
-  // Step 2: Submit answers
-  const handleVerifyAnswers = async (e: React.FormEvent) => {
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (answers.length === 0 || answers.some(a => !a.answer.trim())) {
-      toast.error('Please answer all questions');
-      return;
-    }
-    dispatch(setLoading(true));
-    try {
-      const res = await apiService.verifySecurityAnswers({ email, answers });
-      dispatch(setResetToken(res.data.reset_token));
-      dispatch(setStep(3));
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Incorrect answers');
-    } finally {
-      dispatch(setLoading(false));
+    if (step === "email") {
+      run(async () => {
+        const res = await authApi.resetRequest(email.trim());
+        setQuestions(res.questions);
+        setStep("questions");
+      });
+    } else if (step === "questions") {
+      if (questions.some((q) => !answers[q.id]?.trim())) return toast.error("Answer every question.");
+      run(async () => {
+        const res = await authApi.resetVerify(
+          email.trim(),
+          questions.map((q) => ({ question_id: q.id, answer: answers[q.id].trim() }))
+        );
+        setResetToken(res.reset_token);
+        setStep("password");
+      });
+    } else {
+      if (password.length < 8) return toast.error("Use at least 8 characters.");
+      if (password !== confirm) return toast.error("The passwords don't match.");
+      run(async () => {
+        await authApi.resetConfirm(resetToken, password);
+        toast.success("Password reset. Sign in with your new password.");
+        router.replace("/auth/login");
+      });
     }
   };
 
-  // Step 3: Reset password
-  const handleResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      toast.error('Passwords do not match');
-      return;
-    }
-    if (newPassword.length < 8) {
-      toast.error('Password must be at least 8 characters');
-      return;
-    }
-    dispatch(setLoading(true));
-    try {
-      await apiService.resetPassword({ reset_token: resetToken!, new_password: newPassword });
-      toast.success('Password reset successfully! Please login.');
-      dispatch(resetState());
-      router.push('/auth/login');
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to reset password');
-    } finally {
-      dispatch(setLoading(false));
-    }
+  const titles: Record<Step, [string, string]> = {
+    email: ["Reset your password", "Enter the email address of your CEO account."],
+    questions: ["Security questions", "Answer the questions you chose when your account was set up."],
+    password: ["Choose a new password", "Use at least 8 characters, mixing letters and numbers."],
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-md w-full space-y-8">
-        <div>
-          <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
-            Reset your password
-          </h2>
-        </div>
+    <main className="flex min-h-dvh items-center justify-center px-6 py-12">
+      <div className="w-full max-w-sm">
+        <span className="flex size-11 items-center justify-center rounded-xl bg-primary-soft text-primary-text">
+          <KeyRound className="size-5" aria-hidden />
+        </span>
+        <h1 className="mt-5 text-2xl font-semibold tracking-tight text-foreground">{titles[step][0]}</h1>
+        <p className="mt-1.5 text-sm text-muted">{titles[step][1]}</p>
 
-        {/* Step indicator */}
-        <div className="flex justify-center space-x-4">
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step >= 1 ? 'bg-blue-600 text-white' : 'bg-gray-300'}`}>1</div>
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step >= 2 ? 'bg-blue-600 text-white' : 'bg-gray-300'}`}>2</div>
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center ${step >= 3 ? 'bg-blue-600 text-white' : 'bg-gray-300'}`}>3</div>
-        </div>
-
-        {step === 1 && (
-          <form className="mt-8 space-y-6" onSubmit={handleRequest}>
+        <form onSubmit={submit} className="mt-8 space-y-5">
+          {step === "email" && (
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+              <label htmlFor="email" className="label">
                 Email address
               </label>
-              <input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => dispatch(setEmail(e.target.value))}
-                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-white"
-              />
+              <input id="email" type="email" required autoFocus className="input py-2.5" value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50"
-            >
-              {loading ? 'Checking...' : 'Continue'}
-            </button>
-          </form>
-        )}
+          )}
 
-        {step === 2 && (
-          <form className="mt-8 space-y-6" onSubmit={handleVerifyAnswers}>
-            {questions.map((q, idx) => (
+          {step === "questions" &&
+            questions.map((q, i) => (
               <div key={q.id}>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                <label htmlFor={`q-${q.id}`} className="label">
                   {q.question}
                 </label>
                 <input
-                  type="text"
+                  id={`q-${q.id}`}
                   required
-                  value={answers[idx]?.answer || ''}
-                  onChange={(e) => {
-                    const newAnswers = [...answers];
-                    if (!newAnswers[idx]) {
-                      newAnswers[idx] = { question_id: q.id, answer: e.target.value };
-                    } else {
-                      newAnswers[idx].answer = e.target.value;
-                    }
-                    setAnswers(newAnswers);
-                  }}
-                  className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md"
+                  autoFocus={i === 0}
+                  autoComplete="off"
+                  className="input py-2.5"
+                  value={answers[q.id] ?? ""}
+                  onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
                 />
               </div>
             ))}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50"
-            >
-              {loading ? 'Verifying...' : 'Verify Answers'}
-            </button>
-          </form>
-        )}
 
-        {step === 3 && (
-          <form className="mt-8 space-y-6" onSubmit={handleResetPassword}>
-            <div>
-              <label htmlFor="newPassword" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                New Password
-              </label>
-              <input
-                id="newPassword"
-                type="password"
-                required
-                minLength={8}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="confirmPassword" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Confirm Password
-              </label>
-              <input
-                id="confirmPassword"
-                type="password"
-                required
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50"
-            >
-              {loading ? 'Resetting...' : 'Reset Password'}
-            </button>
-          </form>
-        )}
+          {step === "password" && (
+            <>
+              <div>
+                <label htmlFor="pw" className="label">
+                  New password
+                </label>
+                <input id="pw" type="password" autoComplete="new-password" required autoFocus className="input py-2.5" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </div>
+              <div>
+                <label htmlFor="pw2" className="label">
+                  Confirm new password
+                </label>
+                <input id="pw2" type="password" autoComplete="new-password" required className="input py-2.5" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+              </div>
+            </>
+          )}
+
+          <button type="submit" disabled={busy} className="btn btn-primary btn-lg w-full">
+            {busy && <Loader2 className="size-4 animate-spin" />}
+            {step === "email" ? "Continue" : step === "questions" ? "Verify answers" : "Reset password"}
+          </button>
+        </form>
+
+        <Link href="/auth/login" className="mt-8 inline-flex items-center gap-1.5 text-sm font-medium text-primary-text hover:underline">
+          <ArrowLeft className="size-4" /> Back to sign in
+        </Link>
       </div>
-    </div>
+    </main>
   );
 }

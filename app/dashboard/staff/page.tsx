@@ -1,883 +1,495 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import {
-  Users,
-  UserPlus,
-  Shield,
   BadgeCheck,
-  Mail,
-  Phone,
-  Calendar,
-  Trash2,
-  Filter,
-  Search,
-  AlertCircle,
-  Eye,
-  Edit,
-  BarChart3,
-  TrendingUp,
-  ChevronDown,
-  ChevronUp,
+  CarFront,
+  CircleCheck,
+  CirclePause,
   Download,
-  Printer,
-  Car,
+  Eye,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  UserPlus,
+  Users,
   UserX,
+  Wallet,
 } from "lucide-react";
-import MetricsGrid from "@/app/components/homepage/MetricsGrid";
+import PageHeader from "@/app/components/ui/PageHeader";
+import StatCard from "@/app/components/ui/StatCard";
+import Panel from "@/app/components/ui/Panel";
+import EmptyState, { ErrorState } from "@/app/components/ui/EmptyState";
+import { Badge, StatusBadge } from "@/app/components/ui/Badge";
+import { Avatar, SearchInput, Segmented, Skeleton } from "@/app/components/ui/Controls";
+import Popover from "@/app/components/shell/Popover";
 import {
+  deleteStaff,
+  fetchDriverPerformance,
   fetchStaff,
   fetchStaffById,
-  deleteStaff,
-  suspendStaff,
-  terminateStaff,
-  reactivateStaff,
   fetchStaffDashboardMetrics,
-  fetchDriverPerformance,
-  setSelectedStaff,
-  selectDashboardMetrics,
+  reactivateStaff,
   selectDriverPerformance,
-  selectStaffLoading,
+  selectFilteredStaff,
   selectStaffFilters,
   selectStaffSearchTerm,
-  selectFilteredStaff,
-  selectStaffPagination,
-  setSearchTerm,
   setFilter,
-
-} from "../../lib/store/slices/staffSlice";
-import { RootState, AppDispatch } from "../../lib/store/store";
-import {
-  BarChart,
-  Bar,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
-
-// Modal Components
+  setSearchTerm,
+  setSelectedStaff,
+  suspendStaff,
+  terminateStaff,
+} from "@/app/lib/store/slices/staffSlice";
+import type { AppDispatch, RootState } from "@/app/lib/store/store";
+import type { Staff } from "@/app/lib/store/types/staff";
+import { downloadCsv } from "@/app/lib/hooks";
+import { useOnDataSynced } from "@/app/lib/live";
+import { useChartColors } from "@/app/lib/charts";
+import { formatDate, formatMoney, formatNumber, titleCase } from "@/app/lib/format";
 import AddStaffModal from "./component/AddStaffModal";
-import StaffDetailsModal from "./component/StaffDetailsModel";
 import EditStaffModal from "./component/EditStaffModal";
+import StaffDetailsModal from "./component/StaffDetailsModel";
 import ActionConfirmationModal from "./component/ActionConfirmationModal";
+import { ROLE_OPTIONS, SIGN_IN_ROLES } from "./component/StaffFormModal";
 
-const formatCurrency = (amount: number) => {
-  return new Intl.NumberFormat('en-GH', {
-    style: 'currency',
-    currency: 'GHS',
-    minimumFractionDigits: 2,
-  }).format(amount);
-};
+type Action = "suspend" | "terminate" | "delete" | "reactivate";
+type View = "team" | "drivers";
 
-const formatDate = (dateString: string) => {
-  return new Date(dateString).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric'
-  });
-};
+function Distribution({ title, rows }: { title: string; rows: { name: string; value: number }[] }) {
+  const colors = useChartColors();
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return (
+    <Panel title={title}>
+      {rows.length ? (
+        <ul className="space-y-3">
+          {rows.map((r, i) => (
+            <li key={r.name}>
+              <div className="mb-1 flex justify-between text-sm">
+                <span className="text-foreground">{r.name}</span>
+                <span className="tabular text-muted">{r.value}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-surface-muted">
+                <div className="h-full rounded-full" style={{ width: `${(r.value / max) * 100}%`, background: colors.series[i % colors.series.length] }} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState compact title="No data yet" />
+      )}
+    </Panel>
+  );
+}
 
 export default function StaffPage() {
   const dispatch = useDispatch<AppDispatch>();
-
-  // State
-  const [showAddStaffModal, setShowAddStaffModal] = useState(false);
-  const [showStaffDetailsModal, setShowStaffDetailsModal] = useState(false);
-  const [showStaffEditModal, setShowStaffEditModal] = useState(false);
-  const [showActionModal, setShowActionModal] = useState(false);
-  const [actionType, setActionType] = useState<'suspend' | 'terminate' | 'delete' | 'reactivate'>('suspend');
-  const [actionReason, setActionReason] = useState('');
-  const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
-  const [expandedDriverId, setExpandedDriverId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'performance'>('list');
-
-  // Select data from Redux store
+  const allStaff = useSelector((s: RootState) => s.staff.staff);
   const staff = useSelector(selectFilteredStaff);
-  const dashboardMetrics = useSelector(selectDashboardMetrics);
-  const driverPerformance = useSelector(selectDriverPerformance);
-  const loading = useSelector(selectStaffLoading);
+  const drivers = useSelector(selectDriverPerformance);
   const filters = useSelector(selectStaffFilters);
   const searchTerm = useSelector(selectStaffSearchTerm);
-  const selectedStaff = useSelector((state: RootState) => state.staff.selectedStaff);
+  const selectedStaff = useSelector((s: RootState) => s.staff.selectedStaff);
+  const { loading, error } = useSelector((s: RootState) => s.staff);
 
-  // Fetch data on component mount
-  useEffect(() => {
-    fetchData();
-  }, []);
+  const [view, setView] = useState<View>("team");
+  const [showAdd, setShowAdd] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
+  const [action, setAction] = useState<{ type: Action; staff: Staff } | null>(null);
+  const [reason, setReason] = useState("");
 
-  const fetchData = async () => {
-    await Promise.all([
-      dispatch(fetchStaff({}) as any),
-      dispatch(fetchStaffDashboardMetrics() as any),
-      dispatch(fetchDriverPerformance() as any)
-    ]);
+  const load = useCallback(() => {
+    void dispatch(fetchStaff({}));
+    void dispatch(fetchStaffDashboardMetrics());
+    void dispatch(fetchDriverPerformance());
+  }, [dispatch]);
+  useEffect(load, [load]);
+  useOnDataSynced(load);
+
+  const stats = useMemo(() => {
+    const active = allStaff.filter((s) => s.status === "active");
+    return {
+      total: allStaff.length,
+      active: active.length,
+      suspended: allStaff.filter((s) => s.status === "suspended").length,
+      drivers: active.filter((s) => s.role === "driver").length,
+      payroll: active.reduce((sum, s) => sum + (Number(s.salary) || 0), 0),
+      roles: Object.entries(
+        allStaff.reduce<Record<string, number>>((acc, s) => ((acc[s.role_display || titleCase(s.role)] = (acc[s.role_display || titleCase(s.role)] ?? 0) + 1), acc), {})
+      )
+        .map(([name, value]) => ({ name, value }))
+        .sort((a, b) => b.value - a.value),
+      departments: Object.entries(
+        allStaff.reduce<Record<string, number>>((acc, s) => ((acc[s.department || "Unassigned"] = (acc[s.department || "Unassigned"] ?? 0) + 1), acc), {})
+      )
+        .map(([name, value]) => ({ name, value }))
+        .sort((a, b) => b.value - a.value),
+    };
+  }, [allStaff]);
+
+  const departments = useMemo(() => Array.from(new Set(allStaff.map((s) => s.department).filter(Boolean))).sort(), [allStaff]);
+
+  const open = async (s: Staff, then: "details" | "edit") => {
+    const res = await dispatch(fetchStaffById(s.id));
+    if (!fetchStaffById.fulfilled.match(res)) dispatch(setSelectedStaff(s)); // offline: fall back to list data
+    if (then === "details") setShowDetails(true);
+    else setShowEdit(true);
   };
 
-  const handleSearch = (value: string) => {
-    dispatch(setSearchTerm(value));
+  const runAction = async () => {
+    if (!action) return;
+    const { type, staff: s } = action;
+    if (type === "suspend") await dispatch(suspendStaff(s.id));
+    if (type === "reactivate") await dispatch(reactivateStaff(s.id));
+    if (type === "delete") await dispatch(deleteStaff(s.id));
+    if (type === "terminate")
+      await dispatch(terminateStaff({ id: s.id, data: { termination_date: new Date().toISOString().slice(0, 10), reason } }));
+    setAction(null);
+    setReason("");
+    load();
   };
 
-  const handleFilterChange = (key: keyof typeof filters, value: string) => {
-    dispatch(setFilter({ [key]: value }));
-  };
-
-  const handleViewStaffDetails = async (staffId: string) => {
-    const result = await dispatch(fetchStaffById(staffId));
-    if (fetchStaffById.fulfilled.match(result)) {
-      setShowStaffDetailsModal(true);
-    }
-  };
-
-  const handleEditStaffDetails = async (staffId: string) => {
-    const result = await dispatch(fetchStaffById(staffId));
-    if (fetchStaffById.fulfilled.match(result)) {
-      setShowStaffEditModal(true);
-    }
-  };
-  const handleActionClick = (staffId: string, action: typeof actionType) => {
-    setSelectedStaffId(staffId);
-    setActionType(action);
-    setActionReason('');
-    setShowActionModal(true);
-  };
-
-  const confirmAction = async () => {
-    if (!selectedStaffId) return;
-
-    try {
-      switch (actionType) {
-        case 'suspend':
-          await dispatch(suspendStaff(selectedStaffId));
-          break;
-        case 'terminate':
-          await dispatch(terminateStaff({
-            id: selectedStaffId,
-            data: {
-              termination_date: new Date().toISOString().split('T')[0],
-              reason: actionReason
-            }
-          }));
-          break;
-        case 'delete':
-          await dispatch(deleteStaff(selectedStaffId));
-          break;
-        case 'reactivate':
-          await dispatch(reactivateStaff(selectedStaffId));
-          break;
-      }
-
-      setShowActionModal(false);
-      setSelectedStaffId(null);
-      setActionReason('');
-    } catch (error) {
-      console.error('Error performing action:', error);
-    }
-  };
-
-  const toggleDriverExpansion = (driverId: string) => {
-    setExpandedDriverId(expandedDriverId === driverId ? null : driverId);
-  };
-
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'active':
-        return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      case 'suspended':
-        return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-      case 'terminated':
-        return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
-      case 'inactive':
-        return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
-      default:
-        return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
-    }
-  };
-
-  const getRoleColor = (role: string) => {
-    switch (role) {
-      case 'driver':
-        return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
-      case 'manager':
-        return 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200';
-      case 'mechanic':
-        return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-      case 'admin':
-        return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
-      default:
-        return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200';
-    }
-  };
-
-  // Prepare chart data
-  const departmentChartData = dashboardMetrics?.by_department.map(dept => ({
-    name: dept.department || 'Unassigned',
-    value: dept.count
-  })) || [];
-
-  const roleChartData = dashboardMetrics?.by_role.map(role => ({
-    name: role.role,
-    value: role.count
-  })) || [];
-
-  const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'];
-
-  // Staff metrics for dashboard
-  const staffMetrics = [
-    {
-      title: "Total Staff",
-      value: dashboardMetrics?.total_staff || 0,
-      change: "0%",
-      icon: Users,
-      color: "from-blue-500 to-indigo-500",
-      loading: loading
-    },
-    {
-      title: "Active Staff",
-      value: dashboardMetrics?.active_staff || 0,
-      change: "0%",
-      icon: BadgeCheck,
-      color: "from-green-500 to-emerald-500",
-      loading: loading
-    },
-    {
-      title: "Departments",
-      value: dashboardMetrics?.by_department?.length || 0,
-      change: "0%",
-      icon: Shield,
-      color: "from-purple-500 to-fuchsia-500",
-      loading: loading
-    },
-    {
-      title: "Drivers",
-      value: dashboardMetrics?.driver_stats?.length || 0,
-      change: "0%",
-      icon: Car,
-      color: "from-yellow-500 to-amber-500",
-      loading: loading
-    },
-  ];
-
-  if (loading && !staff.length) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading staff data...</p>
-        </div>
-      </div>
+  const exportCsv = () =>
+    downloadCsv(
+      `yos-staff-${new Date().toISOString().slice(0, 10)}.csv`,
+      staff.map((s) => ({
+        "Employee ID": s.employee_id,
+        Name: s.name,
+        Role: s.role_display || titleCase(s.role),
+        Department: s.department,
+        Phone: s.phone,
+        Email: s.email,
+        "Salary (GHS)": s.salary,
+        Started: s.hire_date,
+        Status: titleCase(s.status),
+      }))
     );
-  }
+
+  const ActionsMenu = ({ s }: { s: Staff }) => (
+    <Popover
+      label={`Actions for ${s.name}`}
+      width="w-48"
+      trigger={({ toggle, open: isOpen }) => (
+        <button type="button" className="btn-icon" onClick={(e) => (e.stopPropagation(), toggle())} aria-expanded={isOpen} aria-label="More actions">
+          <MoreHorizontal className="size-4" />
+        </button>
+      )}
+    >
+      {(close) => {
+        const item = (label: string, Icon: typeof Eye, onClick: () => void, danger = false) => (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              close();
+              onClick();
+            }}
+            className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm ${
+              danger ? "text-danger-text hover:bg-danger-soft" : "text-foreground hover:bg-surface-muted"
+            }`}
+          >
+            <Icon className={`size-4 ${danger ? "" : "text-muted"}`} /> {label}
+          </button>
+        );
+        return (
+          <div className="p-1.5">
+            {item("View profile", Eye, () => open(s, "details"))}
+            {item("Edit details", Pencil, () => open(s, "edit"))}
+            <div className="my-1 h-px bg-border" />
+            {s.status === "suspended" || s.status === "inactive"
+              ? item("Reactivate", CircleCheck, () => setAction({ type: "reactivate", staff: s }))
+              : s.status !== "terminated" && item("Suspend", CirclePause, () => setAction({ type: "suspend", staff: s }))}
+            {s.status !== "terminated" && item("Terminate", UserX, () => setAction({ type: "terminate", staff: s }), true)}
+            {item("Delete record", Trash2, () => setAction({ type: "delete", staff: s }), true)}
+          </div>
+        );
+      }}
+    </Popover>
+  );
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-800 dark:text-white">
-            Staff Management
-          </h2>
-          <p className="text-gray-600 dark:text-gray-400">
-            Manage staff members, track performance, and handle payroll
-          </p>
-        </div>
-        <div className="flex items-center space-x-2">
-          <button
-            onClick={() => setViewMode(viewMode === 'list' ? 'performance' : 'list')}
-            className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-white rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center"
-          >
-            {viewMode === 'list' ? (
-              <>
-                <BarChart3 className="w-4 h-4 mr-2" />
-                Performance View
-              </>
-            ) : (
-              <>
-                <Users className="w-4 h-4 mr-2" />
-                List View
-              </>
-            )}
-          </button>
-          <button
-            onClick={() => setShowAddStaffModal(true)}
-            className="inline-flex items-center px-4 py-2 bg-linear-to-r from-blue-600 to-indigo-600 text-white rounded-lg hover:opacity-90 transition-opacity"
-          >
-            <UserPlus className="w-5 h-5 mr-2" />
-            Register New Staff
-          </button>
-        </div>
+      <PageHeader
+        title="Staff"
+        description="The transport team, their roles, performance and payroll."
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={exportCsv} disabled={!staff.length}>
+              <Download className="size-4" />
+              <span className="hidden sm:inline">Export</span>
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setShowAdd(true)}>
+              <UserPlus className="size-4" />
+              Add staff
+            </button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <StatCard label="Team members" value={formatNumber(stats.total)} icon={Users} hint={`${stats.suspended} suspended`} loading={loading && !allStaff.length} />
+        <StatCard label="Active" value={formatNumber(stats.active)} icon={BadgeCheck} tone="success" loading={loading && !allStaff.length} />
+        <StatCard label="Active drivers" value={formatNumber(stats.drivers)} icon={CarFront} tone="info" loading={loading && !allStaff.length} />
+        <StatCard label="Monthly payroll" value={formatMoney(stats.payroll)} icon={Wallet} tone="warning" hint="Active staff, basic salary" loading={loading && !allStaff.length} />
       </div>
 
-      {/* Stats */}
-      <MetricsGrid metrics={staffMetrics} />
+      <Segmented
+        label="Staff view"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "team", label: "Team", count: allStaff.length },
+          { value: "drivers", label: "Driver performance", count: drivers.length },
+        ]}
+      />
 
-      {/* Performance Charts (Visible in both views) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Department Distribution */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-              Department Distribution
-            </h3>
-            <Shield className="w-6 h-6 text-gray-400" />
-          </div>
-          <div className="h-80">
-            {loading ? (
-              <div className="h-full flex items-center justify-center">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={departmentChartData}
-                    cx="50%"
-                    cy="50%"
-                    labelLine={false}
-                    label={({ name, percent }) =>
-                      `${name}: ${((percent ?? 0) * 100).toFixed(0)}%`
-                    }
-                    outerRadius={80}
-                    fill="#8884d8"
-                    dataKey="value"
-                  >
-                    {departmentChartData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+      {view === "team" ? (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-4">
+          <Panel className="xl:col-span-3" bodyClassName="">
+            <div className="flex flex-col gap-3 border-b border-border p-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap gap-2">
+                <Segmented
+                  label="Status"
+                  value={filters.status}
+                  onChange={(v) => dispatch(setFilter({ status: v }))}
+                  options={[
+                    { value: "all", label: "All" },
+                    { value: "active", label: "Active" },
+                    { value: "suspended", label: "Suspended" },
+                    { value: "terminated", label: "Terminated" },
+                  ]}
+                />
+                <select aria-label="Role" className="input w-auto py-1.5" value={filters.role} onChange={(e) => dispatch(setFilter({ role: e.target.value }))}>
+                  <option value="all">All roles</option>
+                  {ROLE_OPTIONS.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                {departments.length > 1 && (
+                  <select aria-label="Department" className="input w-auto py-1.5" value={filters.department} onChange={(e) => dispatch(setFilter({ department: e.target.value }))}>
+                    <option value="all">All departments</option>
+                    {departments.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
                     ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1F2937",
-                      border: "1px solid #374151",
-                      borderRadius: "0.5rem",
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        {/* Role Distribution */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-              Role Distribution
-            </h3>
-            <Users className="w-6 h-6 text-gray-400" />
-          </div>
-          <div className="h-80">
-            {loading ? (
-              <div className="h-full flex items-center justify-center">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                  </select>
+                )}
               </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={roleChartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                  <XAxis dataKey="name" stroke="#9CA3AF" />
-                  <YAxis stroke="#9CA3AF" />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1F2937",
-                      border: "1px solid #374151",
-                      borderRadius: "0.5rem",
-                    }}
-                  />
-                  <Bar dataKey="value" fill="#3B82F6" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Driver Performance Section */}
-      {viewMode === 'performance' && (
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow overflow-hidden">
-          <div className="p-6 border-b border-gray-200 dark:border-gray-700">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-                Driver Performance
-              </h3>
-              <div className="flex items-center space-x-2">
-                <TrendingUp className="w-5 h-5 text-gray-400" />
-                <span className="text-sm text-gray-500">Sorted by Completion Rate</span>
-              </div>
+              <SearchInput value={searchTerm} onChange={(v) => dispatch(setSearchTerm(v))} placeholder="Search name, phone or ID" className="w-full lg:w-64" />
             </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            {driverPerformance.length === 0 ? (
-              <div className="p-8 text-center text-gray-500">
-                <Car className="w-12 h-12 mx-auto mb-4 text-gray-400" />
-                <p>No driver performance data available</p>
+            {loading && !allStaff.length ? (
+              <div className="space-y-3 p-5">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Skeleton key={i} className="h-12" />
+                ))}
               </div>
+            ) : error && !allStaff.length ? (
+              <ErrorState message={error} onRetry={load} />
+            ) : !staff.length ? (
+              <EmptyState
+                icon={Users}
+                title={allStaff.length ? "No staff match" : "No staff yet"}
+                description={allStaff.length ? "Try different filters." : "Add the first member of the team."}
+              />
             ) : (
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-700">
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Driver
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Total Bookings
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Completed
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Completion Rate
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Total Revenue
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Rating
-                    </th>
-                    <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                      Status
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {driverPerformance.map((driver) => (
-                    <React.Fragment key={driver.driver_id}>
-                      <tr className="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50">
-                        <td className="py-3 px-4">
-                          <button
-                            onClick={() => toggleDriverExpansion(driver.driver_id)}
-                            className="flex items-center hover:text-blue-600"
-                          >
-                            {expandedDriverId === driver.driver_id ? (
-                              <ChevronUp className="w-4 h-4 mr-2" />
-                            ) : (
-                              <ChevronDown className="w-4 h-4 mr-2" />
-                            )}
-                            <span className="font-medium">{driver.driver_name}</span>
-                          </button>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="text-center font-medium">
-                            {driver.total_bookings}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="text-center font-medium text-green-600">
-                            {driver.completed_bookings}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center">
-                            <div className="w-full bg-gray-200 dark:bg-gray-600 rounded-full h-2">
-                              <div
-                                className="bg-blue-600 h-2 rounded-full"
-                                style={{ width: `${Math.min(driver.completion_rate, 100)}%` }}
-                              ></div>
-                            </div>
-                            <span className="ml-2 text-sm font-medium">
-                              {driver.completion_rate.toFixed(1)}%
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-medium text-green-600">
-                          {formatCurrency(driver.total_revenue)}
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center">
-                            <div className="flex text-yellow-400">
-                              {[...Array(5)].map((_, i) => (
-                                <span key={i}>
-                                  {i < Math.floor(driver.average_rating) ? '★' : '☆'}
-                                </span>
-                              ))}
-                            </div>
-                            <span className="ml-2 text-sm">
-                              {driver.average_rating.toFixed(1)}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${getStatusColor(driver.status)}`}>
-                            {driver.status.charAt(0).toUpperCase() + driver.status.slice(1)}
-                          </span>
-                        </td>
+              <>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="table-base">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Role</th>
+                        <th>Contact</th>
+                        <th className="text-right">Salary</th>
+                        <th>Started</th>
+                        <th>Status</th>
+                        <th className="w-10" />
                       </tr>
-
-                      {/* Expanded Details */}
-                      {expandedDriverId === driver.driver_id && (
-                        <tr className="bg-blue-50/50 dark:bg-blue-900/20">
-                          <td colSpan={7} className="p-4">
-                            <div className="pl-8">
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                <div className="bg-white dark:bg-gray-800 rounded-lg p-4">
-                                  <h4 className="font-medium text-gray-800 dark:text-white mb-2">
-                                    Performance Summary
-                                  </h4>
-                                  <div className="space-y-2">
-                                    <div className="flex justify-between">
-                                      <span className="text-gray-600 dark:text-gray-400">Success Rate:</span>
-                                      <span className="font-medium">
-                                        {driver.completion_rate.toFixed(1)}%
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span className="text-gray-600 dark:text-gray-400">Avg Revenue per Booking:</span>
-                                      <span className="font-medium">
-                                        {driver.completed_bookings > 0
-                                          ? formatCurrency(driver.total_revenue / driver.completed_bookings)
-                                          : formatCurrency(0)
-                                        }
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="bg-white dark:bg-gray-800 rounded-lg p-4">
-                                  <h4 className="font-medium text-gray-800 dark:text-white mb-2">
-                                    Booking Stats
-                                  </h4>
-                                  <div className="space-y-2">
-                                    <div className="flex justify-between">
-                                      <span className="text-gray-600 dark:text-gray-400">Total Assigned:</span>
-                                      <span className="font-medium">{driver.total_bookings}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span className="text-gray-600 dark:text-gray-400">Successfully Completed:</span>
-                                      <span className="font-medium text-green-600">
-                                        {driver.completed_bookings}
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                      <span className="text-gray-600 dark:text-gray-400">Pending/Cancelled:</span>
-                                      <span className="font-medium text-yellow-600">
-                                        {driver.total_bookings - driver.completed_bookings}
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                <div className="bg-white dark:bg-gray-800 rounded-lg p-4">
-                                  <h4 className="font-medium text-gray-800 dark:text-white mb-2">
-                                    Actions
-                                  </h4>
-                                  <div className="flex space-x-2">
-                                    <button
-                                      onClick={() => handleViewStaffDetails(driver.driver_id)}
-                                      className="flex-1 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm rounded-lg flex items-center justify-center"
-                                    >
-                                      <Eye className="w-4 h-4 mr-1" />
-                                      View Details
-                                    </button>
-
-                                    <button
-                                      onClick={() => handleActionClick(driver.driver_id, 'suspend')}
-                                      className="px-3 py-2 bg-yellow-600 hover:bg-yellow-700 text-white text-sm rounded-lg"
-                                    >
-                                      Suspend
-                                    </button>
-                                  </div>
-                                </div>
+                    </thead>
+                    <tbody>
+                      {staff.map((s) => (
+                        <tr key={s.id} className="cursor-pointer" onClick={() => open(s, "details")}>
+                          <td>
+                            <div className="flex items-center gap-3">
+                              <Avatar name={s.name} />
+                              <div>
+                                <p className="font-medium text-foreground">{s.name}</p>
+                                <p className="text-xs text-muted">
+                                  {s.employee_id}
+                                  {s.role === "driver" && s.completed_bookings ? ` · ${s.completed_bookings} trips` : ""}
+                                </p>
                               </div>
                             </div>
                           </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* List View */}
-      {viewMode === 'list' && (
-        <>
-          {/* Filters and Search */}
-          <div className="flex flex-col md:flex-row gap-4">
-            <div className="flex-1">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => handleSearch(e.target.value)}
-                  placeholder="Search staff by name, email, phone, or ID..."
-                  className="w-full pl-10 pr-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-                />
-              </div>
-            </div>
-            <div className="flex items-center space-x-4">
-              <select
-                value={filters.department}
-                onChange={(e) => handleFilterChange('department', e.target.value)}
-                className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-              >
-                <option value="all">All Departments</option>
-                <option value="operations">Operations</option>
-                <option value="finance">Finance</option>
-                <option value="maintenance">Maintenance</option>
-                <option value="it">IT</option>
-                <option value="hr">HR</option>
-                <option value="marketing">Marketing</option>
-              </select>
-
-              <select
-                value={filters.status}
-                onChange={(e) => handleFilterChange('status', e.target.value)}
-                className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-              >
-                <option value="all">All Status</option>
-                <option value="active">Active</option>
-                <option value="suspended">Suspended</option>
-                <option value="terminated">Terminated</option>
-                <option value="inactive">Inactive</option>
-              </select>
-
-              <select
-                value={filters.role}
-                onChange={(e) => handleFilterChange('role', e.target.value)}
-                className="px-4 py-2 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-              >
-                <option value="all">All Roles</option>
-                <option value="driver">Driver</option>
-                <option value="manager">Manager</option>
-                <option value="mechanic">Mechanic</option>
-                <option value="admin">Administrator</option>
-                <option value="finance">Finance Officer</option>
-                <option value="other">Other</option>
-              </select>
-
-              <button className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg">
-                <Filter className="w-5 h-5 text-gray-600 dark:text-gray-300" />
-              </button>
-            </div>
-          </div>
-
-          {/* Staff Table */}
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow overflow-hidden">
-            <div className="p-6 border-b border-gray-200 dark:border-gray-700">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-gray-800 dark:text-white">
-                  Staff Members ({staff.length})
-                </h3>
-                <div className="flex items-center space-x-2">
-                  <button className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg">
-                    <Download className="w-5 h-5 text-gray-600 dark:text-gray-300" />
-                  </button>
-                  <button className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg">
-                    <Printer className="w-5 h-5 text-gray-600 dark:text-gray-300" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              {staff.length === 0 ? (
-                <div className="p-8 text-center text-gray-500">
-                  <Users className="w-12 h-12 mx-auto mb-4 text-gray-400" />
-                  <p>No staff members found</p>
-                  {searchTerm && (
-                    <p className="text-sm mt-2">Try a different search term</p>
-                  )}
-                </div>
-              ) : (
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b border-gray-200 dark:border-gray-700">
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Staff Member
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Contact
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Role
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Department
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Join Date
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Status
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {staff.map((staffMember) => (
-                      <tr
-                        key={staffMember.id}
-                        className="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50"
-                      >
-                        <td className="py-3 px-4">
-                          <div className="flex items-center">
-                            <div className="w-10 h-10 bg-linear-to-r from-blue-500 to-indigo-500 rounded-full flex items-center justify-center text-white font-semibold">
-                              {staffMember.name.charAt(0)}
-                            </div>
-                            <div className="ml-3">
-                              <div className="font-medium text-gray-800 dark:text-white">
-                                {staffMember.name}
-                              </div>
-                              <div className="text-sm text-gray-500">
-                                ID: {staffMember.employee_id}
-                              </div>
-                              {staffMember.role === 'driver' && staffMember.completed_bookings && (
-                                <div className="text-xs text-blue-600 dark:text-blue-400">
-                                  {staffMember.completed_bookings} completed bookings
-                                </div>
+                          <td>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone={s.role === "driver" ? "primary" : s.role === "manager" ? "info" : "neutral"}>{s.role_display || titleCase(s.role)}</Badge>
+                              {SIGN_IN_ROLES.has(s.role) && s.status === "active" && (
+                                <Badge tone="success" dot>
+                                  App access
+                                </Badge>
                               )}
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="space-y-1">
-                            <div className="flex items-center text-sm">
-                              <Mail className="w-4 h-4 text-gray-400 mr-2" />
-                              <span className="truncate max-w-37.5">{staffMember.email}</span>
-                            </div>
-                            <div className="flex items-center text-sm">
-                              <Phone className="w-4 h-4 text-gray-400 mr-2" />
-                              {staffMember.phone}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-medium ${getRoleColor(staffMember.role)}`}>
-                            {staffMember.role_display}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center">
-                            <Shield className="w-4 h-4 text-gray-400 mr-2" />
-                            {staffMember.department || 'N/A'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center text-sm">
-                            <Calendar className="w-4 h-4 text-gray-400 mr-2" />
-                            {formatDate(staffMember.hire_date)}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={`px-3 py-1 rounded-full text-sm font-medium ${getStatusColor(staffMember.status)}`}>
-                            {staffMember.status_display}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center space-x-2">
-                            <button
-                              onClick={() => handleViewStaffDetails(staffMember.id)}
-                              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                              title="View Details"
-                            >
-                              <Eye className="w-4 h-4 text-blue-500" />
-                            </button>
-                            <button
-                              onClick={() => handleEditStaffDetails(staffMember.id)}
-                              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                              title="Edit Details"
-                            >
-                              <Edit className="w-4 h-4 text-blue-500" />
-                            </button>
-                            <button
-                              onClick={() => handleActionClick(staffMember.id, 'suspend')}
-                              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                              title="Suspend"
-                              disabled={staffMember.status === 'suspended' || staffMember.status === 'terminated'}
-                            >
-                              <AlertCircle className={`w-4 h-4 ${staffMember.status === 'suspended' || staffMember.status === 'terminated'
-                                ? 'text-gray-400'
-                                : 'text-yellow-500'
-                                }`} />
-                            </button>
+                            <p className="mt-1 text-xs text-muted">{s.department || "—"}</p>
+                          </td>
+                          <td>
+                            <p>{s.phone}</p>
+                            <p className="max-w-48 truncate text-xs text-muted">{s.email}</p>
+                          </td>
+                          <td className="tabular text-right">{formatMoney(s.salary)}</td>
+                          <td className="whitespace-nowrap text-muted">{formatDate(s.hire_date)}</td>
+                          <td>
+                            <StatusBadge status={s.status} label={s.status_display} />
+                          </td>
+                          <td>
+                            <ActionsMenu s={s} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <ul className="divide-y divide-border md:hidden">
+                  {staff.map((s) => (
+                    <li key={s.id} className="flex items-center gap-3 px-4 py-3">
+                      <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => open(s, "details")}>
+                        <Avatar name={s.name} />
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">{s.name}</p>
+                          <p className="truncate text-xs text-muted">
+                            {s.role_display || titleCase(s.role)} · {s.phone}
+                          </p>
+                        </div>
+                      </button>
+                      <StatusBadge status={s.status} label={s.status_display} />
+                      <ActionsMenu s={s} />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </Panel>
 
-                            <button
-                              onClick={() => handleActionClick(staffMember.id, 'terminate')}
-                              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                              title="Terminate"
-                              disabled={staffMember.status === 'terminated'}
-                            >
-                              <UserX className={`w-4 h-4 ${staffMember.status === 'terminated'
-                                ? 'text-gray-400'
-                                : 'text-red-500'
-                                }`} />
-                            </button>
-
-                            <button
-                              onClick={() => handleActionClick(staffMember.id, 'delete')}
-                              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
-                              title="Delete"
-                            >
-                              <Trash2 className="w-4 h-4 text-red-500" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+          <div className="space-y-6">
+            <Distribution title="By role" rows={stats.roles} />
+            <Distribution title="By department" rows={stats.departments} />
           </div>
-        </>
+        </div>
+      ) : (
+        <Panel title="Driver performance" description="Ranked by completed trips" bodyClassName="">
+          {!drivers.length ? (
+            <EmptyState compact icon={CarFront} title="No driver activity yet" description="Drivers assigned to bookings will appear here." />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="table-base">
+                <thead>
+                  <tr>
+                    <th>Driver</th>
+                    <th className="text-right">Trips</th>
+                    <th className="w-56">Completion</th>
+                    <th className="text-right">Revenue handled</th>
+                    <th className="text-right">Per trip</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...drivers]
+                    .sort((a, b) => b.completed_bookings - a.completed_bookings)
+                    .map((d) => {
+                      const s = allStaff.find((x) => x.id === d.driver_id);
+                      return (
+                        <tr key={d.driver_id} className={s ? "cursor-pointer" : ""} onClick={() => s && open(s, "details")}>
+                          <td>
+                            <div className="flex items-center gap-3">
+                              <Avatar name={d.driver_name} size="sm" />
+                              <span className="font-medium text-foreground">{d.driver_name}</span>
+                            </div>
+                          </td>
+                          <td className="tabular text-right">
+                            {d.completed_bookings}
+                            <span className="text-muted"> / {d.total_bookings}</span>
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-muted">
+                                <div
+                                  className={`h-full rounded-full ${d.completion_rate >= 80 ? "bg-success" : d.completion_rate >= 50 ? "bg-warning" : "bg-danger"}`}
+                                  style={{ width: `${Math.min(100, d.completion_rate)}%` }}
+                                />
+                              </div>
+                              <span className="tabular w-12 text-right text-xs text-muted">{d.completion_rate.toFixed(0)}%</span>
+                            </div>
+                          </td>
+                          <td className="tabular text-right">{formatMoney(d.total_revenue)}</td>
+                          <td className="tabular text-right text-muted">
+                            {d.completed_bookings ? formatMoney(d.total_revenue / d.completed_bookings) : "—"}
+                          </td>
+                          <td>
+                            <StatusBadge status={d.status} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
       )}
 
-      {/* Modals */}
       <AddStaffModal
-        isOpen={showAddStaffModal}
-        onClose={() => setShowAddStaffModal(false)}
+        isOpen={showAdd}
+        onClose={() => setShowAdd(false)}
         onSuccess={() => {
-          setShowAddStaffModal(false);
-          fetchData();
+          setShowAdd(false);
+          load();
         }}
       />
 
       {selectedStaff && (
         <StaffDetailsModal
-          isOpen={showStaffDetailsModal}
+          key={selectedStaff.id}
+          isOpen={showDetails}
+          staff={selectedStaff}
           onClose={() => {
-            setShowStaffDetailsModal(false);
+            setShowDetails(false);
             dispatch(setSelectedStaff(null));
           }}
-          staff={selectedStaff}
+          onEdit={() => {
+            setShowDetails(false);
+            setShowEdit(true);
+          }}
         />
       )}
 
-      <ActionConfirmationModal
-        isOpen={showActionModal}
-        onClose={() => {
-          setShowActionModal(false);
-          setSelectedStaffId(null);
-          setActionReason('');
-        }}
-        onConfirm={confirmAction}
-        actionType={actionType}
-        reason={actionReason}
-        onReasonChange={setActionReason}
-      />
       <EditStaffModal
-        isOpen={showStaffEditModal}
+        isOpen={showEdit}
         onClose={() => {
-          setShowStaffEditModal(false);
+          setShowEdit(false);
           dispatch(setSelectedStaff(null));
         }}
-        onSuccess={() => {
-          // Refresh data after edit
-          fetchData();
-        }}
+        onSuccess={load}
       />
+
+      {action && (
+        <ActionConfirmationModal
+          isOpen
+          actionType={action.type}
+          staffName={action.staff.name}
+          reason={reason}
+          onReasonChange={setReason}
+          onClose={() => {
+            setAction(null);
+            setReason("");
+          }}
+          onConfirm={runAction}
+        />
+      )}
     </div>
   );
 }

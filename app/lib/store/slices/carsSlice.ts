@@ -1,6 +1,6 @@
 // lib/slices/carsSlice.ts
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-import { Car, CarFormData, ApiResponse } from "../types/car";
+import { Car, CarFormData } from "../types/car";
 import { RootState } from "../store";
 import apiService from "@/app/utils/APIPaths";
 
@@ -29,8 +29,15 @@ export const fetchCars = createAsyncThunk(
   "cars/fetchCars",
   async (_, { rejectWithValue }) => {
     try {
-      const response = await apiService.fetchCars();
-      return response.data; // Adjust based on your actual API shape
+      // The API pages results (20 per page); the CEO needs the whole fleet.
+      const results: Car[] = [];
+      for (let page = 1; page <= 50; page++) {
+        const { data } = await apiService.fetchCars({ page });
+        if (Array.isArray(data)) return { results: data };
+        results.push(...(data.results ?? []));
+        if (!data.next) break;
+      }
+      return { results };
     } catch (error: any) {
       return rejectWithValue(getErrorMessage(error));
     }
@@ -85,8 +92,10 @@ export const updateCar = createAsyncThunk(
   "cars/updateCar",
   async ({ id, carData }: { id: string; carData: FormData }, { rejectWithValue }) => {
     try {
-      const response = await apiService.updateCar(id, carData);
-      return response.data.data;  // adjust based on your API response shape
+      await apiService.patchCar(id, carData);
+      // Re-read the car so the list shows exactly what the server saved.
+      const fresh = await apiService.fetchCarById(id);
+      return fresh.data as Car;
     } catch (error: any) {
       return rejectWithValue(getErrorMessage(error));
     }
@@ -105,17 +114,6 @@ export const deleteCar = createAsyncThunk(
   }
 );
 
-export const updateCarStatus = createAsyncThunk(
-  "cars/updateCarStatus",
-  async ({ carId, status }: { carId: string; status: string }, { rejectWithValue }) => {
-    try {
-      const response = await apiService.updateCarStatus(carId, status);
-      return response.data.data;
-    } catch (error: any) {
-      return rejectWithValue(getErrorMessage(error));
-    }
-  }
-);
 // Slice
 export const carsSlice = createSlice({
   name: "cars",
@@ -178,9 +176,10 @@ export const carsSlice = createSlice({
     });
     builder.addCase(updateCar.fulfilled, (state, action) => {
       state.loading = false;
+      if (!action.payload) return;
       const index = state.cars.findIndex((car) => car.id === action.payload.id);
       if (index !== -1) {
-        state.cars[index] = action.payload;
+        state.cars[index] = { ...state.cars[index], ...action.payload };
       }
       if (state.selectedCar?.id === action.payload.id) {
         state.selectedCar = action.payload;
@@ -208,16 +207,6 @@ export const carsSlice = createSlice({
       state.error = action.payload as string;
     });
 
-    // Update Car Status
-    builder.addCase(updateCarStatus.fulfilled, (state, action) => {
-      const index = state.cars.findIndex((car) => car.id === action.payload.id);
-      if (index !== -1) {
-        state.cars[index] = action.payload;
-      }
-      if (state.selectedCar?.id === action.payload.id) {
-        state.selectedCar = action.payload;
-      }
-    });
   },
 });
 

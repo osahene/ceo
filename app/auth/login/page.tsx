@@ -1,101 +1,179 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { useDispatch } from 'react-redux';
-import { useRouter } from 'next/navigation';
-import Link from 'next/link';
-import { AppDispatch } from '@/app/lib/store/store';
-import { loginUser } from '@/app/lib/store/slices/authSlice';
-import { toast } from 'react-hot-toast';
+import { Suspense, useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { useDispatch, useSelector } from "react-redux";
+import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { toast } from "react-hot-toast";
+import { BarChart3, Eye, EyeOff, Loader2, ShieldCheck, WifiOff } from "lucide-react";
+import type { AppDispatch, RootState } from "@/app/lib/store/store";
+import { loginUser } from "@/app/lib/store/slices/authSlice";
 
 interface LoginForm {
   email: string;
   password: string;
 }
 
-export default function LoginPage() {
-  const [loading, setLoading] = useState(false);
+function loginErrorMessage(error: unknown) {
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const e = error as Record<string, unknown>;
+    for (const key of ["detail", "message", "error", "non_field_errors"]) {
+      const v = e[key];
+      if (typeof v === "string") return v;
+      if (Array.isArray(v) && typeof v[0] === "string") return v[0];
+    }
+  }
+  return typeof navigator !== "undefined" && !navigator.onLine
+    ? "You're offline. Connect to the internet to sign in."
+    : "Invalid email or password.";
+}
+
+const highlights = [
+  { icon: BarChart3, text: "Live revenue, fleet utilisation and bookings" },
+  { icon: ShieldCheck, text: "Full oversight of the transport manager's work" },
+  { icon: WifiOff, text: "Keeps working offline and syncs when you reconnect" },
+];
+
+function LoginForm() {
   const dispatch = useDispatch<AppDispatch>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const next = searchParams.get("next")?.startsWith("/dashboard") ? searchParams.get("next")! : "/dashboard";
+  const isAuthenticated = useSelector((s: RootState) => s.auth.isAuthenticated);
+  const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<LoginForm>();
 
-  const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>();
+  useEffect(() => {
+    if (isAuthenticated) router.replace(next);
+  }, [isAuthenticated, router, next]);
 
   const onSubmit = async (data: LoginForm) => {
     setLoading(true);
     try {
       await dispatch(loginUser(data)).unwrap();
-      toast.success('Login successful');
-      router.push('/dashboard');
-    } catch (error: any) {
-      toast.error(error.message || 'Invalid credentials');
+      toast.success("Welcome back");
+      router.replace(next);
+    } catch (error) {
+      toast.error(loginErrorMessage(error));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-md w-full space-y-8">
-        <div>
-          <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
-            Sign in to your account
-          </h2>
+    <div className="grid min-h-dvh lg:grid-cols-2">
+      {/* Brand panel */}
+      <aside className="relative hidden overflow-hidden bg-[#0b1f4d] p-12 text-white lg:flex lg:flex-col lg:justify-between">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -top-32 -right-32 size-[520px] rounded-full bg-[radial-gradient(circle,rgba(59,130,246,0.35),transparent_65%)]"
+        />
+        <div className="relative flex items-center gap-3">
+          <span className="flex size-10 items-center justify-center rounded-xl bg-white text-sm font-extrabold text-[#1d4ed8]">YOS</span>
+          <span className="text-lg font-semibold">YOS Car Rentals</span>
         </div>
-        <form className="mt-8 space-y-6" onSubmit={handleSubmit(onSubmit)}>
-          <div className="space-y-4">
+        <div className="relative max-w-md">
+          <h1 className="text-4xl leading-tight font-semibold tracking-tight">The executive console for your rental business.</h1>
+          <ul className="mt-10 space-y-5">
+            {highlights.map(({ icon: Icon, text }) => (
+              <li key={text} className="flex items-center gap-3 text-blue-100">
+                <span className="flex size-9 items-center justify-center rounded-lg bg-white/10">
+                  <Icon className="size-[18px]" aria-hidden />
+                </span>
+                {text}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p className="relative text-sm text-blue-200/70">© {new Date().getFullYear()} YOS Car Rentals · Kumasi, Ghana</p>
+      </aside>
+
+      {/* Form */}
+      <main className="flex items-center justify-center px-6 py-12">
+        <div className="w-full max-w-sm">
+          <div className="mb-8 flex items-center gap-2.5 lg:hidden">
+            <span className="flex size-9 items-center justify-center rounded-lg bg-primary text-xs font-extrabold text-primary-foreground">YOS</span>
+            <span className="font-semibold text-foreground">YOS Car Rentals</span>
+          </div>
+          <h2 className="text-2xl font-semibold tracking-tight text-foreground">Sign in</h2>
+          <p className="mt-1.5 text-sm text-muted">Use your executive account to continue.</p>
+
+          <form className="mt-8 space-y-5" onSubmit={handleSubmit(onSubmit)} noValidate>
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+              <label htmlFor="email" className="label">
                 Email address
               </label>
               <input
                 id="email"
                 type="email"
-                {...register('email', { required: 'Email is required' })}
-                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-white"
+                autoComplete="email"
+                autoFocus
+                className="input py-2.5"
+                aria-invalid={!!errors.email}
+                {...register("email", {
+                  required: "Enter your email address",
+                  pattern: { value: /^\S+@\S+\.\S+$/, message: "Enter a valid email address" },
+                })}
               />
-              {errors.email && <p className="mt-1 text-sm text-red-600">{errors.email.message}</p>}
+              {errors.email && <p className="mt-1.5 text-xs text-danger-text">{errors.email.message}</p>}
             </div>
+
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Password
-              </label>
-              <input
-                id="password"
-                type="password"
-                {...register('password', { required: 'Password is required' })}
-                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-white"
-              />
-              {errors.password && <p className="mt-1 text-sm text-red-600">{errors.password.message}</p>}
+              <div className="flex items-center justify-between">
+                <label htmlFor="password" className="label">
+                  Password
+                </label>
+                <Link href="/auth/forgot-password" className="mb-1.5 text-xs font-medium text-primary-text hover:underline">
+                  Forgot password?
+                </Link>
+              </div>
+              <div className="relative">
+                <input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  className="input py-2.5 pr-10"
+                  aria-invalid={!!errors.password}
+                  {...register("password", { required: "Enter your password" })}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((s) => !s)}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted hover:text-foreground"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+              {errors.password && <p className="mt-1.5 text-xs text-danger-text">{errors.password.message}</p>}
             </div>
-          </div>
 
-          <div className="flex items-center justify-between">
-            <div className="text-sm">
-              <Link href="/auth/forgot-password" className="font-medium text-blue-600 hover:text-blue-500">
-                Forgot your password?
-              </Link>
-            </div>
-          </div>
-
-          <div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50"
-            >
-              {loading ? 'Signing in...' : 'Sign in'}
+            <button type="submit" disabled={loading} className="btn btn-primary btn-lg w-full">
+              {loading && <Loader2 className="size-4 animate-spin" />}
+              {loading ? "Signing in…" : "Sign in"}
             </button>
-          </div>
+          </form>
 
-          <div className="text-center text-sm">
-            Don't have an account?{' '}
-            <Link href="/auth/register" className="font-medium text-blue-600 hover:text-blue-500">
-              Register
-            </Link>
-          </div>
-        </form>
-      </div>
+          <p className="mt-8 text-center text-xs text-muted">
+            CEO accounts are created by the system administrator. Staff use the Transport Manager app with Google.
+          </p>
+        </div>
+      </main>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

@@ -1,975 +1,557 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+/* eslint-disable @typescript-eslint/no-explicit-any -- report sections are free-form JSON from the API */
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
-import type { AppDispatch, RootState } from "@/app/lib/store/store";
-import {
-  fetchFinancialReport,
-  fetchFinancialProjections,
-  selectFinancialReport,
-  selectFinancialProjections,
-  selectReportsLoading,
-  selectReportsError,
-  clearReport,
-} from "@/app/lib/store/slices/reportsSlice";
-import {
-  FileText,
-  BarChart3,
-  Download,
-  Calendar,
-  ReceiptCent,
-  Car,
-  Users,
-  Shield,
-  Target,
-  ArrowUp,
-  ArrowDown,
-  CheckCircle,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Building,
-  Banknote,
-  Calculator,
-  ChartLine,
-  ChartPie,
-} from "lucide-react";
-import {
-  LineChart as RechartsLineChart,
-  PieChart as RechartsPieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-} from "recharts";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useReactToPrint } from "react-to-print";
 import * as XLSX from "xlsx";
+import { Banknote, Building2, CarFront, CheckCircle2, FileSpreadsheet, FileText, Printer, RefreshCw, TrendingUp, Users } from "lucide-react";
+import type { AppDispatch } from "@/app/lib/store/store";
+import {
+  fetchFinancialProjections,
+  fetchFinancialReport,
+  selectFinancialProjections,
+  selectFinancialReport,
+  selectReportsError,
+  selectReportsLoading,
+} from "@/app/lib/store/slices/reportsSlice";
+import PageHeader from "@/app/components/ui/PageHeader";
+import StatCard from "@/app/components/ui/StatCard";
+import Panel from "@/app/components/ui/Panel";
+import EmptyState, { ErrorState } from "@/app/components/ui/EmptyState";
+import { Badge } from "@/app/components/ui/Badge";
+import { Segmented, Skeleton } from "@/app/components/ui/Controls";
+import { useChartColors } from "@/app/lib/charts";
+import { formatDate, formatDateTime, formatMoney, formatMoneyCompact, formatPercent, titleCase } from "@/app/lib/format";
+import { useOnDataSynced } from "@/app/lib/live";
 
+type ReportType = "monthly" | "quarterly" | "annual";
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const now = new Date();
+const YEARS = Array.from({ length: 6 }, (_, i) => now.getFullYear() - i);
+
+function StatementRow({ label, value, strong, indent, tone }: { label: string; value: number; strong?: boolean; indent?: boolean; tone?: "success" | "danger" }) {
+  return (
+    <tr className={strong ? "border-t border-border" : ""}>
+      <td className={`py-2 ${indent ? "pl-4" : ""} ${strong ? "font-semibold text-foreground" : "text-muted"}`}>{label}</td>
+      <td
+        className={`tabular py-2 text-right ${strong ? "font-semibold" : ""} ${
+          tone === "success" ? "text-success-text" : tone === "danger" ? "text-danger-text" : "text-foreground"
+        }`}
+      >
+        {formatMoney(value)}
+      </td>
+    </tr>
+  );
+}
+
+const pretty = (key: string) => titleCase(key.replace(/_/g, " "));
+const periodLabelFor = (type: ReportType, year: number, quarter: number, month: number) =>
+  type === "annual" ? String(year) : type === "quarterly" ? `Q${quarter} ${year}` : `${MONTHS[month - 1]} ${year}`;
+const isPercentKey = (k: string) => /ratio|margin|rate|roi|return|growth|utili[sz]ation/i.test(k);
 
 export default function FinancialReportPage() {
   const dispatch = useDispatch<AppDispatch>();
+  const colors = useChartColors();
   const reportRef = useRef<HTMLDivElement>(null);
 
-  // Local UI state (not stored in Redux)
-  const [reportType, setReportType] = useState<"quarterly" | "annual" | "monthly">("quarterly");
-  const [year, setYear] = useState<number>(new Date().getFullYear());
-  const [quarter, setQuarter] = useState<number>(Math.ceil((new Date().getMonth() + 1) / 3));
-  const [month, setMonth] = useState<number>(new Date().getMonth() + 1);
-  const [selectedVehicle, setSelectedVehicle] = useState<string>("all");
-  const [includeProjections, setIncludeProjections] = useState<boolean>(true);
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(
-    new Set(["executive", "income", "metrics", "ratios"])
-  );
+  const [reportType, setReportType] = useState<ReportType>("quarterly");
+  const [year, setYear] = useState(now.getFullYear());
+  const [quarter, setQuarter] = useState(Math.ceil((now.getMonth() + 1) / 3));
+  const [month, setMonth] = useState(now.getMonth() + 1);
 
-  // Redux state
   const report = useSelector(selectFinancialReport);
   const projections = useSelector(selectFinancialProjections);
   const loading = useSelector(selectReportsLoading);
   const error = useSelector(selectReportsError);
 
-  const toggleSection = (section: string) => {
-    const newExpanded = new Set(expandedSections);
-    if (newExpanded.has(section)) {
-      newExpanded.delete(section);
-    } else {
-      newExpanded.add(section);
-    }
-    setExpandedSections(newExpanded);
-  };
+  const fetchData = useCallback(() => {
+    const params: Parameters<typeof fetchFinancialReport>[0] = { type: reportType, year: String(year) };
+    if (reportType === "quarterly") params.quarter = quarter;
+    if (reportType === "monthly") params.month = month;
+    void dispatch(fetchFinancialReport(params));
+    void dispatch(fetchFinancialProjections({ years: 3, growth_rate: 15 }));
+  }, [dispatch, reportType, year, quarter, month]);
 
-  // Fetch financial report and optionally projections
-  const fetchData = useCallback(async () => {
-    try {
-      const params: any = {
-        type: reportType,
-        year: year.toString(),
-      };
+  useEffect(fetchData, [fetchData]);
+  useOnDataSynced(fetchData);
 
-      if (reportType === "quarterly") {
-        params.quarter = quarter;
-      } else if (reportType === "monthly") {
-        params.month = month;
-      }
-
-      if (selectedVehicle !== "all") {
-        params.vehicle_id = selectedVehicle;
-      }
-
-      // Dispatch main report fetch
-      await dispatch(fetchFinancialReport(params)).unwrap();
-
-      // Fetch projections if enabled
-      if (includeProjections) {
-        dispatch(fetchFinancialProjections({
-          years: 3,
-          growth_rate: 15,
-        }));
-      }
-    } catch (err) {
-      // Error is already in Redux state
-      console.error("Failed to fetch report:", err);
-    }
-  }, [dispatch, reportType, year, quarter, month, selectedVehicle, includeProjections]);
-
-  // Initial fetch and when params change
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  // Export functions (unchanged, but use report from Redux)
   const handlePrint = useReactToPrint({
     contentRef: reportRef,
-    documentTitle: `Financial-Report-${report?.report_id || Date.now()}`,
-    onAfterPrint: () => alert("Report printed successfully"),
+    documentTitle: `YOS-Financial-Report-${report?.report_id ?? periodLabelFor(reportType, year, quarter, month)}`,
   });
 
   const exportToExcel = () => {
     if (!report) return;
-
-    const workbook = XLSX.utils.book_new();
-
-    // Executive Summary
-    const execData = [
-      ["EXECUTIVE SUMMARY"],
-      ["Company", report.executive_summary.company_name],
-      ["Report Period", report.executive_summary.report_period],
-      [],
-      ["KEY HIGHLIGHTS"],
-      ["Total Revenue", `₵${formatCurrency(report.executive_summary.key_highlights.total_revenue)}`],
-      ["Net Profit", `₵${formatCurrency(report.executive_summary.key_highlights.net_profit)}`],
-      ["Profit Margin", `${report.executive_summary.key_highlights.profit_margin.toFixed(2)}%`],
-      ["Total Assets", `₵${formatCurrency(report.executive_summary.key_highlights.total_assets)}`],
-      ["ROI", `${report.executive_summary.key_highlights.return_on_investment.toFixed(2)}%`],
-    ];
-
-    const execSheet = XLSX.utils.aoa_to_sheet(execData);
-    XLSX.utils.book_append_sheet(workbook, execSheet, "Executive Summary");
-
-    // Income Statement
-    const incomeData = [
-      ["INCOME STATEMENT"],
-      ["Revenue", "Amount"],
-      ["Booking Revenue", report.income_statement.operating_revenue.booking_revenue],
-      ["Late Fee Revenue", report.income_statement.operating_revenue.late_fee_revenue],
-      ["Total Revenue", report.income_statement.operating_revenue.total_operating_revenue],
-      [],
-      ["Expenses", "Amount"],
-      ["Maintenance", report.income_statement.operating_expenses.maintenance],
-      ["Insurance", report.income_statement.operating_expenses.insurance],
-      ["Salaries", report.income_statement.operating_expenses.salaries],
-      ["Total Expenses", report.income_statement.operating_expenses.total_operating_expenses],
-      [],
-      ["Net Income", report.income_statement.net_income],
-    ];
-
-    const incomeSheet = XLSX.utils.aoa_to_sheet(incomeData);
-    XLSX.utils.book_append_sheet(workbook, incomeSheet, "Income Statement");
-
-    // Vehicle Performance
-    const vehicleData = [
-      ["VEHICLE PERFORMANCE"],
-      ["Vehicle", "Revenue", "Profit", "Utilization", "Bookings"],
-      ...report.vehicle_performance.map(v => [
-        `${v.make} ${v.model}`,
-        v.revenue,
-        v.profit,
-        v.utilization_rate,
-        v.bookings_count,
+    const wb = XLSX.utils.book_new();
+    const k = report.executive_summary.key_highlights;
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["YOS Car Rentals - Financial Report"],
+        ["Period", `${report.period.start} to ${report.period.end}`],
+        ["Report ID", report.report_id],
+        [],
+        ["Total revenue (GHS)", k.total_revenue],
+        ["Net profit (GHS)", k.net_profit],
+        ["Profit margin (%)", k.profit_margin],
+        ["Total assets (GHS)", k.total_assets],
+        ["Return on investment (%)", k.return_on_investment],
+        ["Fleet utilisation (%)", k.fleet_utilization],
       ]),
-    ];
-
-    const vehicleSheet = XLSX.utils.aoa_to_sheet(vehicleData);
-    XLSX.utils.book_append_sheet(workbook, vehicleSheet, "Vehicle Performance");
-
-    XLSX.writeFile(workbook, `Financial-Report-${report.report_id}.xlsx`);
-  };
-
-  // Helper functions
-  const formatCurrency = (amount: number): string => {
-    return new Intl.NumberFormat("en-GH", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  };
-
-  const formatPercentage = (value: number): string => {
-    return `${value.toFixed(2)}%`;
-  };
-
-  const getGrowthIcon = (value: number) => {
-    return value >= 0 ? (
-      <ArrowUp className="w-4 h-4 text-green-500" />
-    ) : (
-      <ArrowDown className="w-4 h-4 text-red-500" />
+      "Summary"
     );
-  };
-
-  const getTrendColor = (value: number) => {
-    return value >= 0 ? "text-green-600" : "text-red-600";
-  };
-
-  // Chart data preparation
-  const prepareRevenueExpenseChart = () => {
-    if (!report?.trend_analysis) return [];
-    return report.trend_analysis.map(item => ({
-      period: item.period,
-      revenue: item.revenue,
-      bookings: item.bookings,
-    }));
-  };
-
-  const prepareExpenseBreakdownChart = () => {
-    if (!report?.income_statement) return [];
-    const expenses = report.income_statement.operating_expenses;
-    return [
-      { name: "Maintenance", value: expenses.maintenance },
-      { name: "Insurance", value: expenses.insurance },
-      { name: "Salaries", value: expenses.salaries },
-    ];
-  };
-
-  const COLORS = ["#0088FE", "#00C49F", "#FFBB28", "#FF8042", "#8884D8"];
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-6 text-lg font-medium text-gray-600 dark:text-gray-400">
-            Generating Comprehensive Financial Report...
-          </p>
-          <p className="mt-2 text-sm text-gray-500">
-            This may take a moment as we compile detailed financial analysis
-          </p>
-        </div>
-      </div>
+    const is = report.income_statement;
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["Income statement", "GHS"],
+        ["Booking revenue", is.operating_revenue.booking_revenue],
+        ["Late fee revenue", is.operating_revenue.late_fee_revenue],
+        ["Total revenue", is.operating_revenue.total_operating_revenue],
+        [],
+        ["Maintenance", is.operating_expenses.maintenance],
+        ["Insurance", is.operating_expenses.insurance],
+        ["Salaries", is.operating_expenses.salaries],
+        ["Total expenses", is.operating_expenses.total_operating_expenses],
+        [],
+        ["EBITDA", is.ebitda],
+        ["Net income", is.net_income],
+      ]),
+      "Income statement"
     );
-  }
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["Vehicle", "Plate", "Revenue (GHS)", "Maintenance (GHS)", "Profit (GHS)", "Utilisation (%)", "Bookings"],
+        ...report.vehicle_performance.map((v: any) => [`${v.make} ${v.model}`, v.license_plate, v.revenue, v.maintenance_cost, v.profit, v.utilization_rate, v.bookings_count]),
+      ]),
+      "Vehicles"
+    );
+    XLSX.writeFile(wb, `YOS-Financial-Report-${report.report_id}.xlsx`);
+  };
+
+  const k = report?.executive_summary?.key_highlights;
+  const is = report?.income_statement;
+  const expenses = is
+    ? [
+        { name: "Salaries", value: Number(is.operating_expenses.salaries) || 0 },
+        { name: "Maintenance", value: Number(is.operating_expenses.maintenance) || 0 },
+        { name: "Insurance", value: Number(is.operating_expenses.insurance) || 0 },
+      ]
+    : [];
+  const expenseTotal = expenses.reduce((s, e) => s + e.value, 0);
+  const periodLabel = periodLabelFor(reportType, year, quarter, month);
+
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-      {/* Navigation Header */}
-      <div className="sticky top-0 z-50 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
-        <div className="px-6 py-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                <FileText className="w-8 h-8 text-blue-600" />
-                Financial Reports
-              </h1>
-              {/* <p className="text-gray-600 dark:text-gray-400 mt-1">
-                Professional financial reporting for investors and lenders
-              </p> */}
-            </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Financial reports"
+        description="Income, costs, vehicle profitability and outlook - ready to print for the board or the bank."
+        actions={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={exportToExcel} disabled={!report}>
+              <FileSpreadsheet className="size-4" />
+              Excel
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => handlePrint()} disabled={!report}>
+              <Printer className="size-4" />
+              Print / PDF
+            </button>
+          </>
+        }
+      />
 
-            <div className="flex flex-wrap gap-3">
-               <button
-                onClick={() => handlePrint()}
-                disabled={loading || !report}
-                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                Export PDF
-              </button>
-              <button
-                onClick={exportToExcel}
-                disabled={!report}
-                className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-              >
-                <BarChart3 className="w-4 h-4" />
-                Export Excel
-              </button>
-            </div>
-          </div>
-
-          {/* Report Controls */}
-          <div className="mt-6 grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Report Type
-              </label>
-              <select
-                value={reportType}
-                onChange={(e) => setReportType(e.target.value as any)}
-                className="w-full px-4 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-              >
-                <option value="quarterly">Quarterly Report</option>
-                <option value="annual">Annual Report</option>
-                <option value="monthly">Monthly Report</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Year
-              </label>
-              <select
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value))}
-                className="w-full px-4 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-              >
-                {[2025, 2026, 2027, 2028].map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {reportType === "quarterly" && (
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Quarter
-                </label>
-                <select
-                  value={quarter}
-                  onChange={(e) => setQuarter(Number(e.target.value))}
-                  className="w-full px-4 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 text-gray-800 dark:text-white"
-                >
-                  <option value={1}>Q1 (Jan-Mar)</option>
-                  <option value={2}>Q2 (Apr-Jun)</option>
-                  <option value={3}>Q3 (Jul-Sep)</option>
-                  <option value={4}>Q4 (Oct-Dec)</option>
-                </select>
-              </div>
-            )}
-
-            <div className="flex items-end">
-              <button
-                onClick={fetchData}
-                className="w-full px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg flex items-center justify-center gap-2"
-              >
-                <Calculator className="w-4 h-4" />
-                Update Report
-              </button>
-            </div>
-          </div>
+      {/* Controls */}
+      <div className="card flex flex-col gap-3 p-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <Segmented
+          label="Report period"
+          value={reportType}
+          onChange={setReportType}
+          options={[
+            { value: "monthly", label: "Monthly" },
+            { value: "quarterly", label: "Quarterly" },
+            { value: "annual", label: "Annual" },
+          ]}
+        />
+        <div className="flex flex-wrap gap-2">
+          <select aria-label="Year" className="input w-auto py-1.5" value={year} onChange={(e) => setYear(Number(e.target.value))}>
+            {YEARS.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+          {reportType === "quarterly" && (
+            <select aria-label="Quarter" className="input w-auto py-1.5" value={quarter} onChange={(e) => setQuarter(Number(e.target.value))}>
+              <option value={1}>Q1 · Jan–Mar</option>
+              <option value={2}>Q2 · Apr–Jun</option>
+              <option value={3}>Q3 · Jul–Sep</option>
+              <option value={4}>Q4 · Oct–Dec</option>
+            </select>
+          )}
+          {reportType === "monthly" && (
+            <select aria-label="Month" className="input w-auto py-1.5" value={month} onChange={(e) => setMonth(Number(e.target.value))}>
+              {MONTHS.map((m, i) => (
+                <option key={m} value={i + 1}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
+        <button type="button" className="btn btn-ghost sm:ml-auto" onClick={fetchData} disabled={loading}>
+          <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+          {loading ? "Generating…" : "Regenerate"}
+        </button>
       </div>
 
-      {/* Main Content */}
-      <div className="px-6 py-8">
-        {report ? (
-          <div ref={reportRef} className="max-w-7xl mx-auto">
-            {/* Report Header */}
-            <div className=" bg-linear-to-r from-blue-600 to-indigo-600 rounded-2xl p-8 mb-8 text-white">
-              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-                <div className="text-center">
-                  <h2 className="text-3xl font-bold mb-2">YOS Car Rentals</h2>
-                  <span className="print-only">
-                    <p className=" mt-2">
-                      Location: Opposite Shell filling station, Mango Down, Patasi, Kumasi, Ghana
-                    </p>
-                    <p className="">
-                      Phone: +233 54 621 3027 | +233 24 445 5757 | Email: info@yoscarrentals.com
-                    </p>
-                  </span>
-                  <p className="text-blue-100 mb-4">
-                    Financial Report
-                  </p>
-                  <div className="flex items-center gap-4 text-sm">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-4 h-4" />
-                      <span>{report.period.start} to {report.period.end}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Clock className="w-4 h-4" />
-                      <span>Generated: {new Date(report.generated_at).toLocaleDateString()}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <FileText className="w-4 h-4" />
-                      <span>Report ID: {report.report_id}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4">
-                  <div className="text-center">
-                    <div className="text-2xl font-bold">
-                      ¢{formatCurrency(report.executive_summary.key_highlights.total_revenue)}
-                    </div>
-                    <div className="text-sm text-blue-100">Total Revenue</div>
-                  </div>
-                </div>
+      {loading && !report ? (
+        <div className="space-y-6">
+          <Skeleton className="h-28" />
+          <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-28" />
+            ))}
+          </div>
+          <Skeleton className="h-80" />
+        </div>
+      ) : error && !report ? (
+        <div className="card">
+          <ErrorState message={error} onRetry={fetchData} />
+        </div>
+      ) : !report || !k || !is ? (
+        <div className="card">
+          <EmptyState icon={FileText} title="No report yet" description="Choose a period to generate the financial report." />
+        </div>
+      ) : (
+        <div ref={reportRef} className={`space-y-6 ${loading ? "opacity-60 transition-opacity" : ""}`}>
+          {/* Letterhead */}
+          <div className="card overflow-hidden">
+            <div className="flex flex-col gap-4 border-l-4 border-primary p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-semibold tracking-wider text-primary-text uppercase">Financial report · {periodLabel}</p>
+                <h2 className="mt-1 text-xl font-semibold text-foreground">YOS Car Rentals</h2>
+                <p className="print-only mt-1 text-sm">
+                  Opposite Shell filling station, Mango Down, Patasi, Kumasi, Ghana · +233 54 621 3027 · +233 24 445 5757
+                </p>
+                <p className="mt-1 text-sm text-muted">
+                  {formatDate(report.period.start)} – {formatDate(report.period.end)} · Generated {formatDateTime(report.generated_at)} · Ref {report.report_id}
+                </p>
+              </div>
+              <div className="text-left sm:text-right">
+                <p className="text-xs text-muted">Total revenue</p>
+                <p className="tabular text-2xl font-semibold text-foreground">{formatMoney(k.total_revenue)}</p>
               </div>
             </div>
+          </div>
 
-            {/* Key Metrics Dashboard */}
-            <div className="screen-only grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-              <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-lg border border-gray-200 dark:border-gray-700">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-2 bg-blue-100 dark:bg-blue-900/30 rounded-lg">
-                    <ReceiptCent className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-                  </div>
-                  <span className={`text-sm font-medium ${getTrendColor(report.executive_summary.key_highlights.profit_margin)}`}>
-                    {getGrowthIcon(report.executive_summary.key_highlights.profit_margin)}
-                    {formatPercentage(report.executive_summary.key_highlights.profit_margin)}
-                  </span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-1">
-                  ₵{formatCurrency(report.executive_summary.key_highlights.net_profit)}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400">Net Profit</p>
-              </div>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+            <StatCard
+              label="Net profit"
+              value={formatMoney(k.net_profit)}
+              icon={Banknote}
+              tone={k.net_profit >= 0 ? "success" : "danger"}
+              hint={`${formatPercent(k.profit_margin)} margin`}
+            />
+            <StatCard label="Total assets" value={formatMoney(k.total_assets)} icon={Building2} tone="info" hint={`${formatPercent(k.return_on_investment)} return on assets`} />
+            <StatCard label="Fleet utilisation" value={formatPercent(k.fleet_utilization)} icon={CarFront} tone="primary" />
+            <StatCard label="Customer growth" value={formatPercent(k.customer_growth ?? 0)} icon={Users} tone={(k.customer_growth ?? 0) >= 0 ? "success" : "danger"} />
+          </div>
 
-              <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-lg border border-gray-200 dark:border-gray-700">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-2 bg-green-100 dark:bg-green-900/30 rounded-lg">
-                    <Building className="w-6 h-6 text-green-600 dark:text-green-400" />
+          {/* Summary */}
+          <Panel title="Executive summary">
+            <div className="space-y-4 text-sm leading-relaxed text-muted">
+              {report.executive_summary.business_overview && <p>{report.executive_summary.business_overview}</p>}
+              <div className="grid gap-4 md:grid-cols-2">
+                {report.executive_summary.financial_performance && (
+                  <div>
+                    <h3 className="mb-1 font-semibold text-foreground">Financial performance</h3>
+                    <p>{report.executive_summary.financial_performance}</p>
                   </div>
-                  <span className="text-sm font-medium text-green-600">
-                    {getGrowthIcon(report.executive_summary.key_highlights.return_on_investment)}
-                    {formatPercentage(report.executive_summary.key_highlights.return_on_investment)}
-                  </span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-1">
-                  ₵{formatCurrency(report.executive_summary.key_highlights.total_assets)}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400">Total Assets</p>
-              </div>
-
-              <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-lg border border-gray-200 dark:border-gray-700">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-2 bg-purple-100 dark:bg-purple-900/30 rounded-lg">
-                    <Car className="w-6 h-6 text-purple-600 dark:text-purple-400" />
+                )}
+                {report.executive_summary.outlook && (
+                  <div>
+                    <h3 className="mb-1 font-semibold text-foreground">Outlook</h3>
+                    <p>{report.executive_summary.outlook}</p>
                   </div>
-                  <span className="text-sm font-medium text-purple-600">
-                    {formatPercentage(report.executive_summary.key_highlights.fleet_utilization)}
-                  </span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-1">
-                  {formatPercentage(report.executive_summary.key_highlights.fleet_utilization)}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400">Fleet Utilization</p>
-              </div>
-
-              <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-lg border border-gray-200 dark:border-gray-700">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-2 bg-yellow-100 dark:bg-yellow-900/30 rounded-lg">
-                    <Users className="w-6 h-6 text-yellow-600 dark:text-yellow-400" />
-                  </div>
-                  <span className="text-sm font-medium text-green-600">
-                    {getGrowthIcon(report.executive_summary.key_highlights.customer_growth || 0)}
-                    {formatPercentage(report.executive_summary.key_highlights.customer_growth || 0)}
-                  </span>
-                </div>
-                <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-1">
-                  {formatPercentage(report.executive_summary.key_highlights.customer_growth || 0)}
-                </h3>
-                <p className="text-gray-600 dark:text-gray-400">Customer Growth</p>
+                )}
               </div>
             </div>
+          </Panel>
 
-            {/* Executive Summary */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-8">
-              <div
-                className="p-6 border-b border-gray-200 dark:border-gray-700 cursor-pointer"
-                onClick={() => toggleSection("executive")}
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                    <Target className="w-5 h-5" />
-                    Executive Summary
-                  </h3>
-                  {expandedSections.has("executive") ? (
-                    <ChevronUp className="w-5 h-5 text-gray-500" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-gray-500" />
-                  )}
-                </div>
-              </div>
-              {expandedSections.has("executive") && (
-                <div className="p-6">
-                  <div className="prose prose-blue dark:prose-invert max-w-none">
-                    <div className="bg-blue-50 dark:bg-blue-900/20 rounded-xl p-6 mb-6">
-                      <h4 className="font-bold text-lg mb-3">Business Overview</h4>
-                      <p className="text-gray-700 dark:text-gray-300">
-                        {report.executive_summary.business_overview}
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                      <div>
-                        <h4 className="font-bold text-lg mb-3">Financial Performance</h4>
-                        <p className="text-gray-700 dark:text-gray-300">
-                          {report.executive_summary.financial_performance}
-                        </p>
+          {/* Income statement + expense mix */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+            <Panel className="xl:col-span-2" title="Income statement" description={periodLabel}>
+              <table className="w-full text-sm">
+                <tbody>
+                  <tr>
+                    <td colSpan={2} className="pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
+                      Revenue
+                    </td>
+                  </tr>
+                  <StatementRow indent label="Bookings" value={is.operating_revenue.booking_revenue} />
+                  <StatementRow indent label="Late fees" value={is.operating_revenue.late_fee_revenue} />
+                  <StatementRow strong label="Total revenue" value={is.operating_revenue.total_operating_revenue} />
+                  <tr>
+                    <td colSpan={2} className="pt-4 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
+                      Operating expenses
+                    </td>
+                  </tr>
+                  <StatementRow indent label="Salaries" value={is.operating_expenses.salaries} />
+                  <StatementRow indent label="Maintenance" value={is.operating_expenses.maintenance} />
+                  <StatementRow indent label="Insurance" value={is.operating_expenses.insurance} />
+                  <StatementRow strong label="Total expenses" value={is.operating_expenses.total_operating_expenses} />
+                  <tr>
+                    <td colSpan={2} className="pt-3" />
+                  </tr>
+                  <StatementRow label="EBITDA" value={is.ebitda} />
+                  <StatementRow strong label="Net income" value={is.net_income} tone={is.net_income >= 0 ? "success" : "danger"} />
+                </tbody>
+              </table>
+            </Panel>
+
+            <Panel title="Where the money goes" description="Share of operating expenses">
+              {expenseTotal ? (
+                <ul className="space-y-4">
+                  {expenses.map((e, i) => (
+                    <li key={e.name}>
+                      <div className="mb-1 flex justify-between text-sm">
+                        <span className="text-foreground">{e.name}</span>
+                        <span className="tabular text-muted">
+                          {formatMoney(e.value)} · {((e.value / expenseTotal) * 100).toFixed(0)}%
+                        </span>
                       </div>
-                      <div>
-                        <h4 className="font-bold text-lg mb-3">Business Outlook</h4>
-                        <p className="text-gray-700 dark:text-gray-300">
-                          {report.executive_summary.outlook}
-                        </p>
+                      <div className="h-2 overflow-hidden rounded-full bg-surface-muted">
+                        <div className="h-full rounded-full" style={{ width: `${(e.value / expenseTotal) * 100}%`, background: colors.series[i + 2] }} />
                       </div>
-                    </div>
-                  </div>
-                </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState compact title="No expenses recorded" />
               )}
-            </div>
+            </Panel>
+          </div>
 
-            {/* Income Statement */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-8">
-              <div
-                className="p-6 border-b border-gray-200 dark:border-gray-700 cursor-pointer"
-                onClick={() => toggleSection("income")}
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                    <Banknote className="w-5 h-5" />
-                    Income Statement
-                  </h3>
-                  {expandedSections.has("income") ? (
-                    <ChevronUp className="w-5 h-5 text-gray-500" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-gray-500" />
-                  )}
-                </div>
+          {/* Trend */}
+          {report.trend_analysis?.length > 0 && (
+            <Panel title="Revenue trend" description="Revenue across the reporting period">
+              <div className="h-72">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: 200 }}>
+                  <AreaChart data={report.trend_analysis} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="rep-rev" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={colors.primary} stopOpacity={0.25} />
+                        <stop offset="100%" stopColor={colors.primary} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid vertical={false} stroke={colors.grid} />
+                    <XAxis dataKey="period" tickLine={false} axisLine={false} tick={colors.axisTick} />
+                    <YAxis width={64} tickLine={false} axisLine={false} tick={colors.axisTick} tickFormatter={(v) => formatMoneyCompact(v)} />
+                    <Tooltip contentStyle={colors.tooltip} formatter={(v, n) => (n === "revenue" ? [formatMoney(v), "Revenue"] : [v, titleCase(String(n))])} />
+                    <Area type="monotone" dataKey="revenue" stroke={colors.primary} strokeWidth={2} fill="url(#rep-rev)" />
+                  </AreaChart>
+                </ResponsiveContainer>
               </div>
-              {expandedSections.has("income") && (
-                <div className="p-6">
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                    {/* Revenue Section */}
-                    <div className="bg-green-50 dark:bg-green-900/20 rounded-xl p-6">
-                      <h4 className="font-bold text-lg mb-4 text-green-800 dark:text-green-300">
-                        Revenue
-                      </h4>
-                      <div className="space-y-3">
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">
-                            Booking Revenue
-                          </span>
-                          <span className="font-semibold text-green-700 dark:text-green-400">
-                            ₵{formatCurrency(report.income_statement.operating_revenue.booking_revenue)}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">
-                            Late Fee Revenue
-                          </span>
-                          <span className="font-semibold text-green-700 dark:text-green-400">
-                            ₵{formatCurrency(report.income_statement.operating_revenue.late_fee_revenue)}
-                          </span>
-                        </div>
-                        <div className="pt-3 border-t border-green-200 dark:border-green-700">
-                          <div className="flex justify-between">
-                            <span className="font-bold">Total Revenue</span>
-                            <span className="font-bold text-green-800 dark:text-green-300">
-                              ₵{formatCurrency(report.income_statement.operating_revenue.total_operating_revenue)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+            </Panel>
+          )}
 
-                    {/* Expenses Section */}
-                    <div className="bg-red-50 dark:bg-red-900/20 rounded-xl p-6">
-                      <h4 className="font-bold text-lg mb-4 text-red-800 dark:text-red-300">
-                        Expenses
-                      </h4>
-                      <div className="space-y-3">
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">
-                            Maintenance
-                          </span>
-                          <span className="font-semibold text-red-700 dark:text-red-400">
-                            ₵{formatCurrency(report.income_statement.operating_expenses.maintenance)}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">
-                            Insurance
-                          </span>
-                          <span className="font-semibold text-red-700 dark:text-red-400">
-                            ₵{formatCurrency(report.income_statement.operating_expenses.insurance)}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-gray-600 dark:text-gray-400">
-                            Salaries
-                          </span>
-                          <span className="font-semibold text-red-700 dark:text-red-400">
-                            ₵{formatCurrency(report.income_statement.operating_expenses.salaries)}
-                          </span>
-                        </div>
-                        <div className="pt-3 border-t border-red-200 dark:border-red-700">
-                          <div className="flex justify-between">
-                            <span className="font-bold">Total Expenses</span>
-                            <span className="font-bold text-red-800 dark:text-red-300">
-                              ₵{formatCurrency(report.income_statement.operating_expenses.total_operating_expenses)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Net Income */}
-                    <div className={`rounded-xl p-6 ${report.income_statement.net_income >= 0
-                      ? "bg-green-50 dark:bg-green-900/20"
-                      : "bg-red-50 dark:bg-red-900/20"
-                      }`}>
-                      <h4 className="font-bold text-lg mb-4">Net Income</h4>
-                      <div className="text-center py-6">
-                        <div className={`text-4xl font-bold mb-2 ${report.income_statement.net_income >= 0
-                          ? "text-green-700 dark:text-green-400"
-                          : "text-red-700 dark:text-red-400"
-                          }`}>
-                          ₵{formatCurrency(report.income_statement.net_income)}
-                        </div>
-                        <div className={`text-sm font-medium px-3 py-1 rounded-full inline-block ${report.income_statement.net_income >= 0
-                          ? "bg-green-100 dark:bg-green-800 text-green-800 dark:text-green-300"
-                          : "bg-red-100 dark:bg-red-800 text-red-800 dark:text-red-300"
-                          }`}>
-                          {report.income_statement.net_income >= 0 ? "PROFIT" : "LOSS"}
-                        </div>
-                      </div>
-                      <div className="text-center text-sm text-gray-600 dark:text-gray-400">
-                        EBITDA: ₵{formatCurrency(report.income_statement.ebitda)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Charts Section */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
-              {/* Revenue Trend Chart */}
-              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 p-6">
-                <h4 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                  <ChartLine className="w-5 h-5" />
-                  Revenue Trend Analysis
-                </h4>
-                <div className="h-80">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={prepareRevenueExpenseChart()}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                      <XAxis dataKey="period" stroke="#9CA3AF" />
-                      <YAxis stroke="#9CA3AF" />
-                      <Tooltip
-                        formatter={(value) => [`₵${formatCurrency(Number(value))}`, "Revenue"]}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="revenue"
-                        stroke="#3B82F6"
-                        fill="#3B82F6"
-                        fillOpacity={0.3}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              {/* Expense Breakdown Chart */}
-              <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 p-6">
-                <h4 className="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
-                  <ChartPie className="w-5 h-5" />
-                  Expense Breakdown
-                </h4>
-                <div className="h-80">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RechartsPieChart>
-                      <Pie
-                        data={prepareExpenseBreakdownChart()}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percent }) =>
-                          `${name}: ${percent ? (percent * 100).toFixed(1) : 0}%`
-                        }
-                        outerRadius={80}
-                        fill="#8884d8"
-                        dataKey="value"
-                      >
-                        {prepareExpenseBreakdownChart().map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip formatter={(value) => [`₵${formatCurrency(Number(value))}`, "Amount"]} />
-                      <Legend />
-                    </RechartsPieChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            </div>
-
-            {/* Financial Ratios */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-8">
-              <div
-                className="p-6 border-b border-gray-200 dark:border-gray-700 cursor-pointer"
-                onClick={() => toggleSection("ratios")}
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                    <Calculator className="w-5 h-5" />
-                    Financial Ratios & Analysis
-                  </h3>
-                  {expandedSections.has("ratios") ? (
-                    <ChevronUp className="w-5 h-5 text-gray-500" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-gray-500" />
-                  )}
-                </div>
-              </div>
-              {expandedSections.has("ratios") && (
-                <div className="p-6">
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-                    {Object.entries(report.financial_ratios).map(([category, ratios]: [string, any]) => (
-                      <div key={category} className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4">
-                        <h4 className="font-bold text-gray-800 dark:text-white mb-3 capitalize">
-                          {category.replace("_", " ")}
-                        </h4>
-                        <div className="space-y-3">
-                          {Object.entries(ratios).map(([name, value]: [string, any]) => (
-                            <div key={name} className="flex justify-between items-center">
-                              <span className="text-sm text-gray-600 dark:text-gray-400 capitalize">
-                                {name.replace("_", " ")}
-                              </span>
-                              <span className={`font-medium ${typeof value === "number" && value > 0
-                                ? "text-green-600"
-                                : "text-gray-600"
-                                }`}>
-                                {typeof value === "number"
-                                  ? value.toFixed(2) + (name.includes("ratio") || name.includes("margin") ? "%" : "")
-                                  : value}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Vehicle Performance */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-8">
-              <div className="p-6 border-b border-gray-200 dark:border-gray-700">
-                <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                  <Car className="w-5 h-5" />
-                  Vehicle Performance Analysis
-                </h3>
-              </div>
+          {/* Vehicles */}
+          <Panel title="Vehicle profitability" description="Revenue, maintenance and utilisation per car" bodyClassName="">
+            {report.vehicle_performance?.length ? (
               <div className="overflow-x-auto">
-                <table className="w-full">
+                <table className="table-base">
                   <thead>
-                    <tr className="bg-gray-50 dark:bg-gray-700">
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Vehicle
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Revenue
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Maintenance Cost
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Profit
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Utilization
-                      </th>
-                      <th className="text-left py-3 px-4 text-sm font-semibold text-gray-600 dark:text-gray-300">
-                        Bookings
-                      </th>
+                    <tr>
+                      <th>Vehicle</th>
+                      <th className="text-right">Revenue</th>
+                      <th className="text-right">Maintenance</th>
+                      <th className="text-right">Profit</th>
+                      <th className="w-48">Utilisation</th>
+                      <th className="text-right">Bookings</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {report.vehicle_performance.map((vehicle, index) => (
-                      <tr
-                        key={vehicle.vehicle_id}
-                        className={`border-b border-gray-100 dark:border-gray-700 ${index % 2 === 0 ? "bg-gray-50/50 dark:bg-gray-800/50" : ""
-                          }`}
-                      >
-                        <td className="py-3 px-4">
-                          <div className="font-medium">
-                            {vehicle.make} {vehicle.model}
-                          </div>
-                          <div className="text-xs text-gray-500">
-                            {vehicle.year} • {vehicle.license_plate}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-medium text-green-600">
-                          ₵{formatCurrency(vehicle.revenue)}
-                        </td>
-                        <td className="py-3 px-4 font-medium text-red-600">
-                          ₵{formatCurrency(vehicle.maintenance_cost)}
-                        </td>
-                        <td className="py-3 px-4 font-bold">
-                          <span className={vehicle.profit >= 0 ? "text-green-700" : "text-red-700"}>
-                            ₵{formatCurrency(vehicle.profit)}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2">
-                            <div className="w-full bg-gray-200 dark:bg-gray-600 rounded-full h-2">
-                              <div
-                                className="bg-blue-600 h-2 rounded-full"
-                                style={{ width: `${Math.min(vehicle.utilization_rate, 100)}%` }}
-                              ></div>
+                    {[...report.vehicle_performance]
+                      .sort((a: any, b: any) => b.profit - a.profit)
+                      .map((v: any) => (
+                        <tr key={v.vehicle_id}>
+                          <td>
+                            <p className="font-medium text-foreground">
+                              {v.make} {v.model}
+                            </p>
+                            <p className="text-xs text-muted">
+                              {v.year} · <span className="font-mono">{v.license_plate}</span>
+                            </p>
+                          </td>
+                          <td className="tabular text-right">{formatMoney(v.revenue)}</td>
+                          <td className="tabular text-right">{formatMoney(v.maintenance_cost)}</td>
+                          <td className={`tabular text-right font-semibold ${v.profit >= 0 ? "text-success-text" : "text-danger-text"}`}>{formatMoney(v.profit)}</td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-muted">
+                                <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(100, v.utilization_rate)}%` }} />
+                              </div>
+                              <span className="tabular w-12 text-right text-xs text-muted">{Number(v.utilization_rate).toFixed(0)}%</span>
                             </div>
-                            <span className="text-sm font-medium">
-                              {vehicle.utilization_rate.toFixed(1)}%
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="text-center font-medium">
-                            {vehicle.bookings_count}
-                          </div>
-                        </td>
+                          </td>
+                          <td className="tabular text-right">{v.bookings_count}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState compact icon={CarFront} title="No vehicle activity in this period" />
+            )}
+          </Panel>
+
+          {/* Ratios */}
+          {report.financial_ratios && (
+            <Panel title="Financial ratios">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {Object.entries(report.financial_ratios as Record<string, Record<string, unknown>>).map(([category, ratios]) => (
+                  <div key={category} className="rounded-xl border border-border p-4">
+                    <h3 className="text-sm font-semibold text-foreground">{pretty(category)}</h3>
+                    <dl className="mt-2 space-y-2">
+                      {Object.entries(ratios ?? {}).map(([name, value]) => (
+                        <div key={name} className="flex items-center justify-between gap-3 text-sm">
+                          <dt className="text-muted">{pretty(name)}</dt>
+                          <dd className="tabular font-medium text-foreground">
+                            {typeof value === "number" ? (isPercentKey(name) ? formatPercent(value) : value.toFixed(2)) : String(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          {/* Projections */}
+          {projections?.projections?.length ? (
+            <Panel
+              title="Three-year outlook"
+              description={`Projection assuming ${projections.assumptions?.revenue_growth_rate ?? 15}% annual revenue growth`}
+              bodyClassName=""
+            >
+              <div className="overflow-x-auto">
+                <table className="table-base">
+                  <thead>
+                    <tr>
+                      <th>Year</th>
+                      <th className="text-right">Revenue</th>
+                      <th className="text-right">Profit</th>
+                      <th className="text-right">Margin</th>
+                      <th className="text-right">Assets</th>
+                      <th className="text-right">ROI</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {projections.projections.map((p: any) => (
+                      <tr key={p.year}>
+                        <td className="font-medium">{p.year}</td>
+                        <td className="tabular text-right">{formatMoney(p.revenue)}</td>
+                        <td className="tabular text-right">{formatMoney(p.profit)}</td>
+                        <td className="tabular text-right">{formatPercent(p.profit_margin)}</td>
+                        <td className="tabular text-right">{formatMoney(p.assets)}</td>
+                        <td className="tabular text-right">{formatPercent(p.roi)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </div>
+              <p className="px-5 py-3 text-xs text-muted">Projections are estimates based on the current period and are not guarantees.</p>
+            </Panel>
+          ) : null}
 
-            {/* Management Discussion */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700 mb-8">
-              <div
-                className="p-6 border-b border-gray-200 dark:border-gray-700 cursor-pointer"
-                onClick={() => toggleSection("management")}
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                    <Building className="w-5 h-5" />
-                    Management Discussion & Analysis
-                  </h3>
-                  {expandedSections.has("management") ? (
-                    <ChevronUp className="w-5 h-5 text-gray-500" />
-                  ) : (
-                    <ChevronDown className="w-5 h-5 text-gray-500" />
-                  )}
-                </div>
-              </div>
-              {expandedSections.has("management") && (
-                <div className="p-6">
-                  <div className="prose prose-blue dark:prose-invert max-w-none">
-                    {Object.entries(report.management_discussion).map(([section, content]: [string, any]) => (
-                      <div key={section} className="mb-6 last:mb-0">
-                        <h4 className="font-bold text-lg mb-3 capitalize">
-                          {section.replace("_", " ")}
-                        </h4>
-                        {typeof content === "string" ? (
-                          <p className="text-gray-700 dark:text-gray-300 mb-4">{content}</p>
-                        ) : Array.isArray(content) ? (
-                          <ul className="space-y-2">
-                            {content.map((item: string, index: number) => (
-                              <li key={index} className="flex items-start gap-2">
-                                <CheckCircle className="w-4 h-4 text-green-500 mt-1 shrink-0" />
-                                <span className="text-gray-700 dark:text-gray-300">{item}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : typeof content === "object" ? (
-                          <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-4">
-                            {Object.entries(content).map(([key, value]: [string, any]) => (
-                              <div key={key} className="mb-2">
-                                <span className="font-medium capitalize">{key.replace("_", " ")}:</span>
-                                <span className="ml-2 text-gray-700 dark:text-gray-300">{value}</span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Risk Assessment */}
-            <div className="bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-200 dark:border-gray-700">
-              <div className="p-6 border-b border-gray-200 dark:border-gray-700">
-                <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-3">
-                  <Shield className="w-5 h-5" />
-                  Risk Assessment & Mitigation
-                </h3>
-              </div>
-              <div className="p-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {Object.entries(report.risk_assessment || {}).map(([category, risks]: [string, any]) => (
-                    <div key={category} className="bg-gray-50 dark:bg-gray-700/50 rounded-xl p-4">
-                      <h4 className="font-bold text-gray-800 dark:text-white mb-3 capitalize">
-                        {category.replace("_", " ")} Risks
-                      </h4>
-                      <div className="space-y-3">
-                        {Array.isArray(risks) && risks.map((risk: any, index: number) => (
-                          <div key={index} className="bg-white dark:bg-gray-800 rounded-lg p-3 border border-gray-200 dark:border-gray-700">
-                            <div className="flex justify-between items-start mb-2">
-                              <span className="font-medium text-gray-800 dark:text-white">
-                                {risk.risk}
-                              </span>
-                              <span className={`px-2 py-1 rounded-full text-xs font-medium ${risk.level === 'High'
-                                ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
-                                : risk.level === 'Medium'
-                                  ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'
-                                  : 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
-                                }`}>
-                                {risk.level}
-                              </span>
+          {/* MD&A + risks */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            {report.management_discussion && (
+              <Panel title="Management discussion">
+                <div className="space-y-5 text-sm">
+                  {Object.entries(report.management_discussion as Record<string, unknown>).map(([section, content]) => (
+                    <div key={section}>
+                      <h3 className="mb-1.5 font-semibold text-foreground">{pretty(section)}</h3>
+                      {typeof content === "string" ? (
+                        <p className="leading-relaxed text-muted">{content}</p>
+                      ) : Array.isArray(content) ? (
+                        <ul className="space-y-1.5">
+                          {content.map((item, i) => (
+                            <li key={i} className="flex items-start gap-2 text-muted">
+                              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden />
+                              {String(item)}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : content && typeof content === "object" ? (
+                        <dl className="space-y-1">
+                          {Object.entries(content as Record<string, unknown>).map(([kk, vv]) => (
+                            <div key={kk} className="flex gap-2 text-muted">
+                              <dt className="font-medium text-foreground">{pretty(kk)}:</dt>
+                              <dd>{String(vv)}</dd>
                             </div>
-                            <p className="text-sm text-gray-600 dark:text-gray-400">
-                              Mitigation: {risk.mitigation}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
+                          ))}
+                        </dl>
+                      ) : null}
                     </div>
                   ))}
                 </div>
-              </div>
-            </div>
+              </Panel>
+            )}
 
-            {/* Report Footer */}
-            <div className="print-only mt-8 text-center text-sm text-gray-500 dark:text-gray-400">
-              <div className="justify-between flex">
-                <span>
-                  <div className="w-64 border-b-2 border-dotted border-gray-500 pt-10"></div>
-                  <p className="text-gray-600 mt-2">Chief Executive office</p>
-                  <p className="text-gray-600 mt-2">Dennis Oduro Akomeah</p>
-                </span>
-                <span>
-                  <div className="w-64 border-b-2 border-dotted border-gray-500 pt-10"></div>
-                  <p className="text-gray-600 mt-2">Finance Officer</p>
-                  {/* <div className="w-64 border-b-2 border-dotted border-gray-500 pt-10"></div> */}
-                </span>
-              </div>
-              <p className="mt-2">
-                Report ID: {report.report_id} | Generated: {new Date(report.generated_at).toLocaleString()}
-              </p>
-            </div>
+            {report.risk_assessment && (
+              <Panel title="Risks & mitigation">
+                <div className="space-y-4">
+                  {Object.entries(report.risk_assessment as Record<string, any[]>).map(([category, risks]) => (
+                    <div key={category}>
+                      <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted uppercase">{pretty(category)}</h3>
+                      <ul className="space-y-2">
+                        {(Array.isArray(risks) ? risks : []).map((r, i) => (
+                          <li key={i} className="rounded-lg border border-border p-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <p className="text-sm font-medium text-foreground">{r.risk}</p>
+                              <Badge tone={r.level === "High" ? "danger" : r.level === "Medium" ? "warning" : "success"}>{r.level}</Badge>
+                            </div>
+                            <p className="mt-1 text-xs text-muted">Mitigation: {r.mitigation}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            )}
           </div>
-        ) : (
-          <div className="text-center py-12">
-            <FileText className="w-16 h-16 text-gray-400 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
-              No Financial Report Available
-            </h3>
-            <p className="text-gray-600 dark:text-gray-400">
-              Configure your report parameters and click "Update Report" to generate
+
+          {/* Print-only signatures */}
+          <div className="print-only mt-10 text-sm">
+            <div className="flex justify-between">
+              <div>
+                <div className="w-64 border-b border-dotted border-gray-500 pt-12" />
+                <p className="mt-2">Dennis Oduro Akomeah</p>
+                <p className="text-gray-600">Chief Executive Officer</p>
+              </div>
+              <div>
+                <div className="w-64 border-b border-dotted border-gray-500 pt-12" />
+                <p className="mt-2">&nbsp;</p>
+                <p className="text-gray-600">Finance Officer</p>
+              </div>
+            </div>
+            <p className="mt-6 text-center text-xs text-gray-500">
+              Ref {report.report_id} · Generated {formatDateTime(report.generated_at)}
             </p>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Print Section (Hidden for PDF export)
-      <div ref={reportRef} className="hidden">
-        {report && (
-          <div className="p-8 bg-white">
-            <div style={{ fontFamily: "Arial, sans-serif", fontSize: "11px" }}>
-              <h1 style={{ fontSize: "24px", fontWeight: "bold", marginBottom: "20px" }}>
-                YOS Car Rentals - Financial Report
-              </h1>
-            </div>
-          </div>
-        )}
-      </div> */}
+      <p className="screen-only flex items-center gap-1.5 text-xs text-muted">
+        <TrendingUp className="size-3.5" aria-hidden />
+        Figures update automatically as the transport manager records bookings, maintenance and payroll.
+      </p>
     </div>
   );
 }
