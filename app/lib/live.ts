@@ -21,10 +21,22 @@ export type LiveBookingRow = {
   created_at: string;
 };
 
+export type FleetAlert = {
+  level: "danger" | "warning";
+  kind: string;
+  car_id: string;
+  car: string;
+  license_plate: string;
+  title: string;
+  detail?: string;
+  date?: string | null;
+};
+
 export type LiveOverview = {
   generated_at: string;
   fleet: { total: number; by_status: Record<string, number>; on_rent: number; utilisation: number };
-  revenue: { today: number; month_to_date: number; previous_period: number; outstanding: number; outstanding_count: number };
+  /** Cash received from customers (net of refunds), by the day it was received. */
+  revenue: { today: number; month_to_date: number; previous_period: number; outstanding: number; outstanding_count: number; basis?: string };
   bookings: {
     active_rentals: number;
     pickups_today: number;
@@ -42,6 +54,10 @@ export type LiveOverview = {
     pickups_today: LiveBookingRow[];
     insurance_expiring: { id: string; car_id: string; car: string; license_plate: string; insurer: string; end_date: string; days_left: number }[];
     insurance_expired_count: number;
+    /** Most urgent fleet issues: insurance, roadworthy, servicing, late garage jobs, open incidents. */
+    fleet?: FleetAlert[];
+    fleet_danger_count?: number;
+    fleet_warning_count?: number;
   };
   recent_bookings: LiveBookingRow[];
 };

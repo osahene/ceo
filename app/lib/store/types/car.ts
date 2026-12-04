@@ -81,7 +81,11 @@ export interface Car {
   description?: string;
   insurance_expiry?: string;
   last_service_date?: string;
-  next_service_date?: string;
+  next_service_date?: string | null;
+  roadworthy_expiry?: string | null;
+  service_interval_km?: number;
+  next_service_km?: number | null;
+  disposal_date?: string | null;
 }
 
 export interface CarFormData {
@@ -107,6 +111,10 @@ export interface CarFormData {
   insurance_amount?: number;
   insurance_start_date?: string;
   insurance_end_date?: string;
+  /** Roadworthy (DVLA) certificate expiry. */
+  roadworthy_expiry?: string;
+  /** Kilometres between services (default 5,000). */
+  service_interval_km?: number;
   images?: File[];
 }
 

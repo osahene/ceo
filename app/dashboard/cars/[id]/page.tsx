@@ -62,5 +62,5 @@ export default function CarDetailPage() {
     );
   }
 
-  return <CarDetailContent car={car} />;
+  return <CarDetailContent car={car} onChanged={load} />;
 }

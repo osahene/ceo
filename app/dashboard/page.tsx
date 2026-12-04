@@ -240,7 +240,7 @@ export default function DashboardPage() {
       {/* KPIs */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
         <StatCard
-          label="Revenue this month"
+          label="Cash received this month"
           value={d ? formatMoney(d.revenue.month_to_date) : "–"}
           icon={Banknote}
           tone="success"
@@ -296,7 +296,7 @@ export default function DashboardPage() {
         <Panel
           className="xl:col-span-2"
           title="Revenue trend"
-          description="Paid bookings over the last 12 months"
+          description="Revenue earned (excl. VAT/levies) over the last 12 months"
           actions={
             trends?.trends?.length ? (
               <span className="text-xs text-muted">
@@ -389,7 +389,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <Panel
           title="Needs attention"
-          description="Overdue returns, today's returns and pickups"
+          description="Returns, pickups and fleet issues"
           bodyClassName=""
           actions={
             <Link href="/dashboard/bookings" className="text-xs font-medium text-primary-text hover:underline">
@@ -403,28 +403,32 @@ export default function DashboardPage() {
               <Skeleton className="h-10" />
               <Skeleton className="h-10" />
             </div>
-          ) : attention.length === 0 && !(d?.alerts.insurance_expiring.length) ? (
+          ) : attention.length === 0 && !d?.alerts.fleet?.length ? (
             <EmptyState compact icon={CalendarCheck} title="Nothing needs attention" description="No overdue cars and nothing due back today." />
           ) : (
             <ul className="divide-y divide-border">
               {attention.map(({ r, k }) => (
                 <AttentionRow key={`${k}-${r.id}`} row={r} kind={k} />
               ))}
-              {d?.alerts.insurance_expiring.map((p) => (
-                <li key={p.id} className="flex items-center gap-3 px-4 py-3 sm:px-5">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-warning-soft text-warning-text">
-                    <ShieldAlert className="size-4" aria-hidden />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {p.car} <span className="font-normal text-muted">· {p.license_plate}</span>
-                    </p>
-                    <p className="truncate text-xs text-muted">
-                      {p.insurer} insurance expires {formatDate(p.end_date)}
-                    </p>
-                  </div>
-                  <Link href={`/dashboard/cars/${p.car_id}`} className="shrink-0 text-xs font-medium text-warning-text hover:underline">
-                    {p.days_left}d left
+              {d?.alerts.fleet?.map((a, i) => (
+                <li key={`${a.car_id}-${a.kind}-${i}`}>
+                  <Link href={`/dashboard/cars/${a.car_id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-surface-muted/60 sm:px-5">
+                    <span
+                      className={`flex size-8 shrink-0 items-center justify-center rounded-full ${
+                        a.level === "danger" ? "bg-danger-soft text-danger-text" : "bg-warning-soft text-warning-text"
+                      }`}
+                    >
+                      <ShieldAlert className="size-4" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-foreground">
+                        {a.car} <span className="font-normal text-muted">· {a.license_plate}</span>
+                      </p>
+                      <p className="truncate text-xs text-muted">
+                        {a.title}
+                        {a.date ? ` · ${formatDate(a.date)}` : ""}
+                      </p>
+                    </div>
                   </Link>
                 </li>
               ))}
@@ -513,7 +517,7 @@ export default function DashboardPage() {
         <Panel
           className="xl:col-span-2"
           title="Top earning vehicles"
-          description="Lifetime revenue from paid bookings"
+          description="Lifetime revenue earned, excluding VAT/levies"
           bodyClassName=""
           actions={
             <Link href="/dashboard/cars" className="text-xs font-medium text-primary-text hover:underline">

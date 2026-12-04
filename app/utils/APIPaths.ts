@@ -44,6 +44,15 @@ const apiService = {
   // Reports
   fetchComprehensiveFinancialReport: (params: any) => $axios.get("/reports/financial/", { params }),
   fetchFinancialProjections: (params: any) => $axios.get("/reports/financial/projections/", { params }),
+  fetchLedger: (params?: { start?: string; end?: string; category?: string }) => $axios.get("/reports/ledger/", { params }),
+  createLedgerEntry: (data: { date: string; category: string; amount: string; description?: string; reference?: string; car?: string | null }) =>
+    $axios.post("/reports/ledger/", data),
+  deleteLedgerEntry: (id: string) => $axios.delete(`/reports/ledger/${id}/`),
+
+  // Fleet control (CEO)
+  retireCar: (id: string, data: { disposal_date: string; disposal_amount: string; reason: string }) => $axios.post(`/cars/${id}/retire/`, data),
+  fetchFleetAlerts: () => $axios.get("/cars/alerts/"),
+  fetchIncidents: (openOnly = true) => $axios.get("/events/incidents/", { params: openOnly ? { open: 1 } : {} }),
 
   // Staff
   fetchStaff: (params?: any) => $axios.get("/staff/", { params }),

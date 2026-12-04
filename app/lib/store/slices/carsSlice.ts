@@ -72,7 +72,7 @@ export const createCar = createAsyncThunk<Car, CarFormData, { rejectValue: strin
         } else if (Array.isArray(value)) {
           // If your backend expects arrays as JSON strings
           formDataToSend.append(key, JSON.stringify(value));
-        } else if (value !== null && value !== undefined) {
+        } else if (value !== null && value !== undefined && value !== "") {
           formDataToSend.append(key, value.toString());
         }
       });

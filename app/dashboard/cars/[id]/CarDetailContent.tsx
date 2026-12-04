@@ -2,25 +2,34 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import toast from "react-hot-toast";
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
+  AlertOctagon,
   AlertTriangle,
   ArrowLeft,
   Banknote,
   CalendarDays,
   CarFront,
+  ClipboardCheck,
+  FileWarning,
   Gauge,
   Info,
+  LogOut,
+  Receipt,
   RefreshCw,
   ShieldCheck,
   TrendingUp,
   Wrench,
 } from "lucide-react";
+import Modal from "@/app/components/ui/Modal";
+import apiService from "@/app/utils/APIPaths";
+import { apiErrorMessage } from "@/app/lib/errors";
 import Panel from "@/app/components/ui/Panel";
 import StatCard from "@/app/components/ui/StatCard";
 import EmptyState from "@/app/components/ui/EmptyState";
 import { Badge, StatusBadge } from "@/app/components/ui/Badge";
-import { DetailRow, Segmented } from "@/app/components/ui/Controls";
+import { DetailRow, Field, Segmented } from "@/app/components/ui/Controls";
 import { useChartColors } from "@/app/lib/charts";
 import { formatDate, formatMoney, formatMoneyCompact, formatNumber, titleCase } from "@/app/lib/format";
 
@@ -36,6 +45,33 @@ type TimelineEvent = {
   cost?: number;
   status?: string;
   icon?: string;
+  by?: string;
+};
+type Alert = { level: "danger" | "warning"; kind: string; title: string; detail?: string; date?: string | null };
+type Inspection = {
+  id: string;
+  kind_display: string;
+  booking_reference?: string | null;
+  odometer?: number | null;
+  fuel_level?: number | null;
+  checklist?: Record<string, boolean>;
+  damage_notes?: string;
+  notes?: string;
+  recorded_at: string;
+  recorded_by_name?: string;
+};
+type Incident = {
+  id: string;
+  event_type: string;
+  event_type_display: string;
+  title: string;
+  description?: string;
+  date: string;
+  amount?: Money;
+  responsible_display?: string;
+  resolved: boolean;
+  resolution?: string;
+  created_by_name?: string;
 };
 type Maintenance = {
   id: string;
@@ -93,14 +129,38 @@ export type CarDetail = {
   created_at?: string;
   total_revenue?: Money;
   total_expenses?: Money;
+  net_profit?: Money;
+  roadworthy_expiry?: string | null;
+  service_interval_km?: number;
+  next_service_km?: number | null;
+  next_service_date?: string | null;
+  disposal_date?: string | null;
+  disposal_amount?: Money;
+  disposal_reason?: string;
+  alerts?: Alert[];
+  inspections?: Inspection[];
+  incidents?: Incident[];
   timeline_events?: TimelineEvent[];
   maintenance_records?: Maintenance[];
   insurance_policies?: Policy[];
   bookings?: CarBooking[];
   analytics_data?: {
     monthly_data?: { month: string; month_short: string; revenue: number; bookings: number }[];
-    summary?: { total_bookings?: number; average_revenue_per_booking?: number };
-    performance_metrics?: { utilization_rate?: number; revenue_growth?: number; booking_growth?: number };
+    summary?: {
+      total_bookings?: number;
+      average_revenue_per_booking?: number;
+      maintenance?: number;
+      insurance?: number;
+      depreciation?: number;
+      book_value?: number;
+    };
+    performance_metrics?: {
+      utilization_rate?: number;
+      revenue_growth?: number | null;
+      booking_growth?: number | null;
+      maintenance_cost_per_km?: number | null;
+    };
+    basis?: string;
   };
 };
 
@@ -112,6 +172,9 @@ const EVENT_STYLE: Record<string, { icon: typeof Info; cls: string }> = {
   booking: { icon: CalendarDays, cls: "bg-primary-soft text-primary-text" },
   accident: { icon: AlertTriangle, cls: "bg-danger-soft text-danger-text" },
   status_change: { icon: RefreshCw, cls: "bg-surface-muted text-muted" },
+  damage: { icon: AlertTriangle, cls: "bg-danger-soft text-danger-text" },
+  fine: { icon: Receipt, cls: "bg-warning-soft text-warning-text" },
+  inspection: { icon: ClipboardCheck, cls: "bg-surface-muted text-muted" },
   revenue: { icon: Banknote, cls: "bg-success-soft text-success-text" },
 };
 
@@ -122,12 +185,89 @@ function insuranceState(end: string) {
   return { label: "Active", tone: "success" as const, days };
 }
 
-type Tab = "overview" | "performance" | "bookings" | "maintenance" | "insurance";
+type Tab = "overview" | "performance" | "bookings" | "maintenance" | "insurance" | "checks" | "incidents";
 
-export default function CarDetailContent({ car }: { car: CarDetail }) {
+const today = () => new Date().toLocaleDateString("en-CA");
+
+/** The car leaves the fleet: sold, written off or scrapped. Records the date and what was received. */
+function DisposeModal({ car, onClose, onDone }: { car: CarDetail; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ date: today(), amount: "", reason: "" });
+  const [busy, setBusy] = useState(false);
+  const bookValue = num(car.current_value);
+  const gain = f.amount === "" ? null : Number(f.amount) - bookValue;
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Remove ${car.make} ${car.model} from the fleet`}
+      description="Use this when the car is sold, written off or scrapped. It stops being rented and is taken out of the assets on the balance sheet."
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy || f.amount === "" || Number(f.amount) < 0 || f.reason.trim().length < 3}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await apiService.retireCar(car.id, { disposal_date: f.date, disposal_amount: f.amount, reason: f.reason.trim() });
+                toast.success("Car removed from the fleet");
+                onDone();
+                onClose();
+              } catch (err) {
+                toast.error(apiErrorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "Saving…" : "Remove from fleet"}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Date it left" htmlFor="dp-date" required>
+            <input id="dp-date" type="date" className="input" max={today()} min={car.purchase_date} value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </Field>
+          <Field label="Amount received (GH₵)" htmlFor="dp-amt" required hint="Sale price or insurance pay-out. Enter 0 if nothing.">
+            <input id="dp-amt" type="number" min={0} step="0.01" className="input" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+          </Field>
+        </div>
+        <Field label="Reason" htmlFor="dp-reason" required>
+          <input id="dp-reason" className="input" placeholder="e.g. Sold to Kofi Mensah; Written off after accident" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
+        </Field>
+        <p className="rounded-lg bg-surface-muted p-3 text-sm text-muted">
+          Book value today: <span className="tabular font-medium text-foreground">{formatMoney(bookValue)}</span>
+          {gain !== null && (
+            <>
+              {" · "}
+              {gain >= 0 ? "Gain" : "Loss"} on disposal:{" "}
+              <span className={`tabular font-medium ${gain >= 0 ? "text-success-text" : "text-danger-text"}`}>{formatMoney(Math.abs(gain))}</span>
+            </>
+          )}
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+const ALERT_ICON: Record<string, typeof Info> = { insurance: ShieldCheck, roadworthy: FileWarning, service: Wrench, maintenance: Wrench, incident: AlertTriangle };
+
+export default function CarDetailContent({ car, onChanged }: { car: CarDetail; onChanged?: () => void }) {
   const colors = useChartColors();
   const [tab, setTab] = useState<Tab>("overview");
   const [photo, setPhoto] = useState(0);
+  const [disposing, setDisposing] = useState(false);
+  const alerts = car.alerts ?? [];
+  const inspections = car.inspections ?? [];
+  const incidents = car.incidents ?? [];
+  const openIncidents = incidents.filter((i) => !i.resolved).length;
+  const retired = car.status === "retired" || !!car.disposal_date;
 
   const timeline = car.timeline_events ?? [];
   const maintenance = car.maintenance_records ?? [];
@@ -137,9 +277,12 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
   const perf = car.analytics_data?.performance_metrics ?? {};
   const summary = car.analytics_data?.summary ?? {};
 
+  // Lifetime, excluding VAT/levies; costs include insurance spread over cover and depreciation.
   const revenue = num(car.total_revenue);
   const expenses = num(car.total_expenses);
   const profit = revenue - expenses;
+  // Book value when it left = cost less depreciation up to the disposal date.
+  const disposalGain = car.disposal_date ? num(car.disposal_amount) - (num(car.purchase_price) - (summary.depreciation ?? 0)) : null;
   const purchase = num(car.purchase_price);
   const payback = purchase ? Math.min(100, (profit / purchase) * 100) : null;
   const currentPolicy = [...policies].sort((a, b) => +new Date(b.end_date) - +new Date(a.end_date))[0];
@@ -175,14 +318,59 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
               )}
             </p>
           </div>
+          {!retired && (
+            <button type="button" className="btn btn-secondary" onClick={() => setDisposing(true)}>
+              <LogOut className="size-4" /> Sold / written off
+            </button>
+          )}
         </div>
       </div>
 
+      {car.disposal_date && (
+        <div className="card border-border bg-surface-muted p-4 text-sm">
+          <p className="font-medium text-foreground">Left the fleet on {formatDate(car.disposal_date)}</p>
+          <p className="text-muted">
+            {car.disposal_reason || "No reason recorded"} · received {formatMoney(car.disposal_amount)}
+          </p>
+        </div>
+      )}
+
+      {alerts.length > 0 && (
+        <Panel title="Needs attention" bodyClassName="">
+          <ul className="divide-y divide-border">
+            {alerts.map((a, i) => {
+              const Icon = a.level === "danger" && a.kind !== "incident" ? AlertOctagon : (ALERT_ICON[a.kind] ?? AlertTriangle);
+              return (
+                <li key={`${a.kind}-${i}`} className="flex items-start gap-3 px-4 py-3 sm:px-5">
+                  <Icon className={`mt-0.5 size-4 shrink-0 ${a.level === "danger" ? "text-danger-text" : "text-warning-text"}`} aria-hidden />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">{a.title}</p>
+                    {(a.detail || a.date) && (
+                      <p className="text-xs text-muted">
+                        {a.detail}
+                        {a.detail && a.date ? " · " : ""}
+                        {a.date ? formatDate(a.date) : ""}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
+      )}
+
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatCard label="Lifetime revenue" value={formatMoney(revenue)} icon={Banknote} tone="success" hint={`${summary.total_bookings ?? bookings.length} paid bookings`} />
-        <StatCard label="Expenses" value={formatMoney(expenses)} icon={Wrench} tone="warning" hint={`${maintenance.length} maintenance records`} />
+        <StatCard label="Lifetime revenue" value={formatMoney(revenue)} icon={Banknote} tone="success" hint={`Excl. VAT/levies · ${summary.total_bookings ?? 0} rentals`} />
         <StatCard
-          label="Net profit"
+          label="Car costs"
+          value={formatMoney(expenses)}
+          icon={Wrench}
+          tone="warning"
+          hint={`Repairs ${formatMoneyCompact(summary.maintenance ?? 0)} · insurance ${formatMoneyCompact(summary.insurance ?? 0)} · depreciation ${formatMoneyCompact(summary.depreciation ?? 0)}`}
+        />
+        <StatCard
+          label="Contribution"
           value={formatMoney(profit)}
           icon={TrendingUp}
           tone={profit >= 0 ? "success" : "danger"}
@@ -210,6 +398,8 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
               { value: "bookings", label: "Bookings", count: bookings.length },
               { value: "maintenance", label: "Maintenance", count: maintenance.length },
               { value: "insurance", label: "Insurance", count: policies.length },
+              { value: "checks", label: "Checks", count: inspections.length },
+              { value: "incidents", label: "Incidents", count: openIncidents || undefined },
             ]}
           />
 
@@ -231,6 +421,7 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
                             <time className="text-xs text-muted">{formatDate(e.date)}</time>
                           </div>
                           {e.description && <p className="mt-0.5 text-sm text-muted">{e.description}</p>}
+                          {e.by && <p className="text-xs text-muted">by {e.by}</p>}
                           <div className="mt-1 flex flex-wrap gap-2">
                             {!!e.amount && <Badge tone="success">{formatMoney(e.amount)}</Badge>}
                             {!!e.cost && <Badge tone="warning">Cost {formatMoney(e.cost)}</Badge>}
@@ -275,6 +466,7 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
                       ["Revenue growth", perf.revenue_growth != null ? `${perf.revenue_growth.toFixed(1)}%` : "—"],
                       ["Booking growth", perf.booking_growth != null ? `${perf.booking_growth.toFixed(1)}%` : "—"],
                       ["Avg. booking", summary.average_revenue_per_booking ? formatMoney(summary.average_revenue_per_booking) : "—"],
+                      ["Repairs per km", perf.maintenance_cost_per_km != null ? formatMoney(perf.maintenance_cost_per_km) : "—"],
                     ].map(([label, value]) => (
                       <div key={label}>
                         <dt className="text-xs text-muted">{label}</dt>
@@ -358,6 +550,72 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
                 </div>
               ) : (
                 <EmptyState compact icon={Wrench} title="No maintenance recorded" />
+              )}
+            </Panel>
+          )}
+
+          {tab === "checks" && (
+            <Panel title="Condition checks" description="Recorded at every handover and return, and on routine walk-rounds" bodyClassName="">
+              {inspections.length ? (
+                <ul className="divide-y divide-border">
+                  {inspections.map((i) => {
+                    const missing = Object.entries(i.checklist ?? {})
+                      .filter(([, ok]) => !ok)
+                      .map(([k]) => titleCase(k.replace(/_/g, " ")));
+                    return (
+                      <li key={i.id} className="px-4 py-3 sm:px-5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p className="text-sm font-medium text-foreground">
+                            {i.kind_display}
+                            {i.booking_reference && <span className="ml-2 font-mono text-xs text-muted">#{i.booking_reference}</span>}
+                          </p>
+                          <p className="text-xs text-muted">
+                            {formatDate(i.recorded_at)}
+                            {i.recorded_by_name ? ` · ${i.recorded_by_name}` : ""}
+                          </p>
+                        </div>
+                        <p className="text-sm text-muted">
+                          {i.odometer != null ? `${formatNumber(i.odometer)} km` : "No odometer"} · fuel {i.fuel_level ?? "—"}%
+                        </p>
+                        {missing.length > 0 && <p className="text-sm text-warning-text">Missing: {missing.join(", ")}</p>}
+                        {i.damage_notes && <p className="text-sm text-danger-text">Damage: {i.damage_notes}</p>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <EmptyState compact icon={ClipboardCheck} title="No condition checks yet" />
+              )}
+            </Panel>
+          )}
+
+          {tab === "incidents" && (
+            <Panel title="Accidents, damage and fines" description="Closed by the transport manager once settled" bodyClassName="">
+              {incidents.length ? (
+                <ul className="divide-y divide-border">
+                  {incidents.map((i) => (
+                    <li key={i.id} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">
+                          {i.event_type_display}: {i.title}
+                        </p>
+                        {i.description && <p className="text-sm text-muted">{i.description}</p>}
+                        <p className="text-xs text-muted">
+                          {formatDate(i.date)}
+                          {i.responsible_display ? ` · ${i.responsible_display}` : ""}
+                          {i.created_by_name ? ` · logged by ${i.created_by_name}` : ""}
+                        </p>
+                        {i.resolved && i.resolution && <p className="mt-1 text-sm text-success-text">Resolved: {i.resolution}</p>}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {num(i.amount) > 0 && <span className="tabular text-sm">{formatMoney(i.amount)}</span>}
+                        <Badge tone={i.resolved ? "success" : "warning"}>{i.resolved ? "Resolved" : "Open"}</Badge>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState compact icon={AlertTriangle} title="No incidents recorded" />
               )}
             </Panel>
           )}
@@ -448,11 +706,27 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
             )}
           </Panel>
 
+          <Panel title="Papers and servicing">
+            <dl className="divide-y divide-border">
+              <DetailRow label="Roadworthy expires">{car.roadworthy_expiry ? formatDate(car.roadworthy_expiry) : "Not recorded"}</DetailRow>
+              <DetailRow label="Next service">
+                {[car.next_service_km != null ? `${formatNumber(car.next_service_km)} km` : null, car.next_service_date ? formatDate(car.next_service_date) : null]
+                  .filter(Boolean)
+                  .join(" or ") || "Not scheduled"}
+              </DetailRow>
+              <DetailRow label="Service every">{formatNumber(car.service_interval_km ?? 5000)} km</DetailRow>
+            </dl>
+          </Panel>
+
           <Panel title="Investment">
             <dl className="divide-y divide-border">
               <DetailRow label="Purchase price">{purchase ? formatMoney(purchase) : "—"}</DetailRow>
               <DetailRow label="Purchased">{formatDate(car.purchase_date)}</DetailRow>
-              <DetailRow label="Current value">{car.current_value ? formatMoney(car.current_value) : "—"}</DetailRow>
+              <DetailRow label="Depreciation to date">{formatMoney(summary.depreciation ?? 0)}</DetailRow>
+              <DetailRow label="Book value">{car.disposal_date ? "Disposed" : formatMoney(car.current_value)}</DetailRow>
+              {disposalGain !== null && (
+                <DetailRow label={disposalGain >= 0 ? "Gain on disposal" : "Loss on disposal"}>{formatMoney(Math.abs(disposalGain))}</DetailRow>
+              )}
               <DetailRow label="Insurance">
                 {currentPolicy ? (
                   <Badge tone={insuranceState(currentPolicy.end_date).tone} dot>
@@ -477,6 +751,8 @@ export default function CarDetailContent({ car }: { car: CarDetail }) {
           </Panel>
         </aside>
       </div>
+
+      {disposing && <DisposeModal car={car} onClose={() => setDisposing(false)} onDone={() => onChanged?.()} />}
     </div>
   );
 }

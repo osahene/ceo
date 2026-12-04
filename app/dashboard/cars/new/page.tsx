@@ -79,6 +79,8 @@ export default function RegisterNewCarPage() {
     insurance_amount: 0,
     insurance_start_date: today(),
     insurance_end_date: inAYear(),
+    roadworthy_expiry: "",
+    service_interval_km: 5000,
     images: [],
   });
   const [previews, setPreviews] = useState<string[]>([]);
@@ -286,7 +288,7 @@ export default function RegisterNewCarPage() {
       </Panel>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Panel title="Purchase">
+        <Panel title="Purchase and papers">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Purchase price (GH₵)" htmlFor="f-purchase_price" required error={err("purchase_price")}>
               <input
@@ -300,8 +302,22 @@ export default function RegisterNewCarPage() {
                 onChange={(e) => set("purchase_price", Number(e.target.value) || 0)}
               />
             </Field>
-            <Field label="Purchase date" htmlFor="f-purchase_date" required>
+            <Field label="Purchase date" htmlFor="f-purchase_date" required hint="Depreciation starts from this date.">
               <input id="f-purchase_date" type="date" max={today()} className="input" value={form.purchase_date} onChange={(e) => set("purchase_date", e.target.value)} />
+            </Field>
+            <Field label="Roadworthy expires" htmlFor="f-roadworthy" hint="You'll be alerted 30 days before.">
+              <input id="f-roadworthy" type="date" className="input" value={form.roadworthy_expiry ?? ""} onChange={(e) => set("roadworthy_expiry", e.target.value)} />
+            </Field>
+            <Field label="Service every (km)" htmlFor="f-interval">
+              <input
+                id="f-interval"
+                type="number"
+                min={500}
+                step={500}
+                className="input"
+                value={form.service_interval_km ?? ""}
+                onChange={(e) => set("service_interval_km", Number(e.target.value) || undefined)}
+              />
             </Field>
           </div>
         </Panel>

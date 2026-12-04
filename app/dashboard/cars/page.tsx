@@ -46,6 +46,7 @@ type EditForm = Partial<CarFormData> & { color_hex?: string };
 const EDIT_FIELDS: (keyof EditForm)[] = [
   "make", "model", "year", "color", "color_hex", "license_plate", "vin", "purchase_price",
   "purchase_date", "car_type", "fuel_type", "transmission", "seats", "mileage", "features", "description",
+  "roadworthy_expiry", "service_interval_km",
 ];
 
 function toForm(car: Car): EditForm {
@@ -66,6 +67,8 @@ function toForm(car: Car): EditForm {
     mileage: car.mileage ?? 0,
     features: car.features ?? [],
     description: car.description ?? "",
+    roadworthy_expiry: car.roadworthy_expiry ?? "",
+    service_interval_km: car.service_interval_km ?? 5000,
   };
 }
 
@@ -549,6 +552,20 @@ export default function CarsPage() {
             </Field>
             <Field label="Purchase date" htmlFor="ec-date">
               <input id="ec-date" type="date" className="input" value={form.purchase_date ?? ""} onChange={(e) => set("purchase_date", e.target.value)} disabled={detailLoading} />
+            </Field>
+            <Field label="Roadworthy expires" htmlFor="ec-rw" hint="Alert 30 days before.">
+              <input id="ec-rw" type="date" className="input" value={form.roadworthy_expiry ?? ""} onChange={(e) => set("roadworthy_expiry", e.target.value)} />
+            </Field>
+            <Field label="Service every (km)" htmlFor="ec-int">
+              <input
+                id="ec-int"
+                type="number"
+                min={500}
+                step={500}
+                className="input"
+                value={form.service_interval_km ?? ""}
+                onChange={(e) => set("service_interval_km", parseInt(e.target.value) || undefined)}
+              />
             </Field>
             <Field label="VIN" htmlFor="ec-vin" className="sm:col-span-2">
               <input id="ec-vin" className="input font-mono uppercase" value={form.vin ?? ""} onChange={(e) => set("vin", e.target.value.toUpperCase())} />
